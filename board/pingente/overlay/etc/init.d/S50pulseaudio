@@ -1,0 +1,20 @@
+#!/bin/sh
+# PulseAudio em modo sistema (substitui o script do Buildroot).
+# Importante: NÃO usamos --disallow-module-loading, senão o módulo
+# Bluetooth (module-bluez5-discover) não carrega quando o fone conecta.
+case "$1" in
+  start)
+    printf "Starting pulseaudio (system): "
+    mkdir -p /var/run/pulse
+    chown pulse:pulse /var/run/pulse 2>/dev/null || true
+    /usr/bin/pulseaudio --system --daemonize --disallow-exit \
+      --exit-idle-time=-1 --use-pid-file --disable-shm && echo OK || echo FAIL
+    ;;
+  stop)
+    printf "Stopping pulseaudio: "
+    PULSE_RUNTIME_PATH=/var/run/pulse /usr/bin/pulseaudio --kill 2>/dev/null
+    echo OK
+    ;;
+  restart) "$0" stop; "$0" start ;;
+  *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

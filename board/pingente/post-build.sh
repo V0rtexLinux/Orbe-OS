@@ -6,7 +6,9 @@ EXT="$BR2_EXTERNAL_PINGENTE_PATH"
 
 install -d "$TARGET_DIR/opt/pingente"
 cp -r "$EXT/app/." "$TARGET_DIR/opt/pingente/"
-chmod +x "$TARGET_DIR/opt/pingente/main.py" "$TARGET_DIR"/opt/pingente/*.sh "$TARGET_DIR"/etc/init.d/S60pingente "$TARGET_DIR"/etc/init.d/S45wifi "$TARGET_DIR"/etc/init.d/S70llama 2>/dev/null || true
+chmod +x "$TARGET_DIR"/opt/pingente/*.py "$TARGET_DIR"/opt/pingente/*.sh 2>/dev/null || true
+chmod +x "$TARGET_DIR"/etc/init.d/S* 2>/dev/null || true
+install -d "$TARGET_DIR/opt/pingente/cache"
 
 # config.json do app (chave da IA e MAC do fone)
 python3 - "$TARGET_DIR/opt/pingente/config.json" "$EXT/app/config.example.json" <<'PY'
@@ -24,8 +26,16 @@ PY
 # Modelos offline (baixados pelo workflow) e hora inicial (sem RTC, sem internet)
 if [ -n "${PINGENTE_MODELS_DIR:-}" ] && [ -d "$PINGENTE_MODELS_DIR" ]; then
   install -d "$TARGET_DIR/opt/pingente/models"
-  cp "$PINGENTE_MODELS_DIR/llm.gguf" "$TARGET_DIR/opt/pingente/models/llm.gguf"
-  cp "$PINGENTE_MODELS_DIR/whisper.bin" "$TARGET_DIR/opt/pingente/models/whisper.bin"
+  for f in llm.gguf whisper.bin piper.onnx piper.onnx.json; do
+    if [ -f "$PINGENTE_MODELS_DIR/$f" ]; then
+      cp "$PINGENTE_MODELS_DIR/$f" "$TARGET_DIR/opt/pingente/models/$f"
+    fi
+  done
+  # OCR em português (o Buildroot só empacota inglês/francês/alemão/espanhol)
+  if [ -f "$PINGENTE_MODELS_DIR/por.traineddata" ]; then
+    install -D -m 0644 "$PINGENTE_MODELS_DIR/por.traineddata" \
+      "$TARGET_DIR/usr/share/tessdata/por.traineddata"
+  fi
 fi
 date +%s > "$TARGET_DIR/opt/pingente/last_time"
 

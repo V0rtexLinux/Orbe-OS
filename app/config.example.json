@@ -25,12 +25,27 @@
     "lon": -47.8828,
     "cidade": "Brasília"
   },
+  "places": {
+    "casa": {
+      "lat": -15.7939,
+      "lon": -47.8828
+    }
+  },
   "button_keycode": 183,
   "modo": "auto",
   "offline": {
     "llm_url": "http://127.0.0.1:8080/v1",
+    "whisper_exe": "whisper-cli",
     "whisper_model": "/opt/pingente/models/whisper.bin",
+    "max_tokens": 120,
+    "tts": "piper",
+    "piper_exe": "/opt/piper/piper",
+    "piper_model": "/opt/pingente/models/piper.onnx",
+    "piper_config": "/opt/pingente/models/piper.onnx.json",
+    "piper_espeak_data": "/opt/piper/espeak-ng-data",
+    "piper_length_scale": 1.0,
     "espeak_voice": "pt",
-    "max_tokens": 80
+    "cache_dir": "/opt/pingente/cache",
+    "camera_ocr_lang": "por+eng"
   }
 }

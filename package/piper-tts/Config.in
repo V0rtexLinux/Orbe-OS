@@ -1,0 +1,15 @@
+config BR2_PACKAGE_PIPER_TTS
+	bool "piper-tts (voz neural offline)"
+	depends on BR2_arm
+	depends on BR2_ARM_EABIHF
+	depends on BR2_TOOLCHAIN_USES_GLIBC
+	depends on BR2_USE_MMU
+	help
+	  Piper: texto-para-voz neural (natural) que roda offline.
+
+	  Instala o binario pre-compilado para ARMv7 hard-float (Cortex-A53
+	  do Raspberry Pi Zero 2 W em modo 32-bit), com espeak-ng e
+	  onnxruntime embutidos em /opt/piper. O modelo de voz em portugues
+	  e baixado pelo workflow e copiado para /opt/pingente/models.
+
+	  https://github.com/rhasspy/piper

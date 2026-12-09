@@ -3,10 +3,14 @@ name: Build Pingente OS
 on:
   workflow_dispatch:
 
+concurrency:
+  group: pingente-build
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
 
@@ -58,6 +62,17 @@ jobs:
           if not ok:
               sys.exit("nenhum modelo LLM encontrado")
           baixar("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin", "models/whisper.bin")
+          # Voz neural offline (Piper), português do Brasil
+          base = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/"
+          baixar(base + "pt_BR-faber-medium.onnx?download=true", "models/piper.onnx")
+          baixar(base + "pt_BR-faber-medium.onnx.json?download=true", "models/piper.onnx.json")
+          # OCR em português para a câmera offline
+          baixar("https://github.com/tesseract-ocr/tessdata_fast/raw/main/por.traineddata", "models/por.traineddata")
+          import os
+          for f in ("llm.gguf", "whisper.bin", "piper.onnx", "piper.onnx.json", "por.traineddata"):
+              p = os.path.join("models", f)
+              if not os.path.exists(p) or os.path.getsize(p) < 1000:
+                  sys.exit("arquivo inválido: " + p)
           PY
           ls -la models
 

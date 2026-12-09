@@ -1,3 +1,4 @@
+source "$BR2_EXTERNAL_PINGENTE_PATH/package/piper-tts/Config.in"
 source "$BR2_EXTERNAL_PINGENTE_PATH/package/python-edge-tts/Config.in"
 source "$BR2_EXTERNAL_PINGENTE_PATH/package/python-tabulate/Config.in"
 source "$BR2_EXTERNAL_PINGENTE_PATH/package/whisper-cpp/Config.in"

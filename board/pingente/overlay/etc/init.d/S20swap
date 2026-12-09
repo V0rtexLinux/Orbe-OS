@@ -1,0 +1,24 @@
+#!/bin/sh
+# Swap de 256 MB no cartão SD: o Pi Zero 2 W tem só 512 MB e roda
+# Whisper + llama.cpp + Piper em sequência. Sem swap o OOM mata o app.
+SWAP=/opt/pingente/swapfile
+case "$1" in
+  start)
+    if [ -f "$SWAP" ]; then
+      swapon "$SWAP" 2>/dev/null
+      echo "swap: ativado"
+    else
+      printf "swap: criando 256 MB em segundo plano... "
+      ( dd if=/dev/zero of="$SWAP" bs=1M count=256 2>/dev/null
+        chmod 600 "$SWAP"
+        mkswap "$SWAP" >/dev/null 2>&1
+        swapon "$SWAP" 2>/dev/null ) &
+      echo OK
+    fi
+    echo 60 > /proc/sys/vm/swappiness 2>/dev/null || true
+    ;;
+  stop)
+    swapoff "$SWAP" 2>/dev/null ;;
+  restart) "$0" stop; "$0" start ;;
+  *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

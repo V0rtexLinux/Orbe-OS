@@ -9,6 +9,24 @@ DEFAULT = {
     "vision": {"base_url": "https://api.groq.com/openai/v1", "api_key": "", "model": "meta-llama/llama-4-scout-17b-16e-instruct"},
     "tts_voice": "pt-BR-FranciscaNeural", "button_gpio": 17, "led_gpio": 27, "bt_mac": "", "gps": True,
     "home": {"lat": -15.7939, "lon": -47.8828, "cidade": "Brasília"},
+    "places": {},
+    "modo": "auto",
+    "offline": {
+        "llm_url": "http://127.0.0.1:8080/v1",
+        "whisper_exe": "whisper-cli",
+        "whisper_model": "/opt/pingente/models/whisper.bin",
+        "max_tokens": 120,
+        # Voz natural offline (Piper). Se falhar, cai para espeak.
+        "tts": "piper",
+        "piper_exe": "/opt/piper/piper",
+        "piper_model": "/opt/pingente/models/piper.onnx",
+        "piper_config": "/opt/pingente/models/piper.onnx.json",
+        "piper_espeak_data": "/opt/piper/espeak-ng-data",
+        "piper_length_scale": 1.0,
+        "espeak_voice": "pt",
+        "cache_dir": "/opt/pingente/cache",
+        "camera_ocr_lang": "por+eng",
+    },
 }
 
 
@@ -96,7 +114,14 @@ class Voice:
     def __init__(self, cfg):
         self.voice = cfg["tts_voice"]
         self.cfg = cfg
-        self.espeak_voice = cfg.get("offline", {}).get("espeak_voice", "pt")
+        off = cfg.get("offline") or {}
+        self.offline_tts = (off.get("tts") or "piper").lower()
+        self.espeak_voice = off.get("espeak_voice", "pt")
+        self.piper_exe = off.get("piper_exe", "/opt/piper/piper")
+        self.piper_model = off.get("piper_model", "/opt/pingente/models/piper.onnx")
+        self.piper_config = off.get("piper_config", self.piper_model + ".json")
+        self.piper_espeak_data = off.get("piper_espeak_data", "/opt/piper/espeak-ng-data")
+        self.piper_length_scale = float(off.get("piper_length_scale", 1.0) or 1.0)
         self.tq, self.pq = queue.Queue(), queue.Queue()
         self.gen, self.play, self.rec = 0, None, None
         threading.Thread(target=self._synth, daemon=True).start()
@@ -126,6 +151,44 @@ class Voice:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40)
         return path if os.path.exists(path) else None
 
+    def _piper(self, text):
+        """Voz neural offline (Piper): natural, não robótica."""
+        if not (os.path.exists(self.piper_exe) and os.path.exists(self.piper_model)):
+            return None
+        path = tempfile.mktemp(suffix=".wav", dir="/tmp")
+        cmd = [self.piper_exe, "--model", self.piper_model,
+               "--output_file", path, "--length_scale", str(self.piper_length_scale)]
+        if self.piper_config and os.path.exists(self.piper_config):
+            cmd += ["--config", self.piper_config]
+        if self.piper_espeak_data and os.path.isdir(self.piper_espeak_data):
+            cmd += ["--espeak-data", self.piper_espeak_data]
+        env = dict(os.environ)
+        libdir = os.path.dirname(self.piper_exe)
+        env["LD_LIBRARY_PATH"] = libdir + ((":" + env["LD_LIBRARY_PATH"]) if env.get("LD_LIBRARY_PATH") else "")
+        try:
+            r = subprocess.run(cmd, input=text + "\n", text=True, capture_output=True,
+                               timeout=180, env=env)
+            if r.returncode == 0 and os.path.exists(path) and os.path.getsize(path) > 44:
+                return path
+            print("piper falhou:", (r.stderr or "")[-300:])
+        except Exception as e:
+            print("piper erro:", e)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return None
+
+    def _local_tts(self, text):
+        """Piper (natural) com espeak apenas como último recurso."""
+        if self.offline_tts != "espeak":
+            p = self._piper(text)
+            if p:
+                return p
+        if shutil.which("espeak"):
+            return self._espeak(text)
+        return None
+
     def _synth(self):
         try:
             import edge_tts
@@ -142,8 +205,8 @@ class Voice:
                             asyncio.run(edge_tts.Communicate(text, self.voice).save(path))
                         except Exception as e:
                             print("TTS online falhou, usando voz local:", e); path = None
-                    if path is None and shutil.which("espeak"):
-                        path = self._espeak(text)
+                    if path is None:
+                        path = self._local_tts(text)
                     if path:
                         self.pq.put((gen, path))
             except Exception as e:
@@ -267,6 +330,9 @@ class Agent:
             reply = llm_local(self.cfg, [{"role": "system", "content": sysmsg}] + self.history)
         except requests.exceptions.RequestException:
             return "O modelo local ainda está carregando. Tente de novo em instantes."
+        except Exception as e:
+            print("LLM local falhou:", e)
+            return "O modelo local falhou. Tente de novo em instantes."
         self.history.append({"role": "assistant", "content": reply})
         return reply
 
@@ -309,12 +375,13 @@ def get_location(cfg):
             s.close()
         except Exception:
             pass
-    try:
-        d = requests.get("http://ip-api.com/json/?fields=status,lat,lon", timeout=4).json()
-        if d.get("status") == "success":
-            return {"lat": d["lat"], "lon": d["lon"], "fonte": "ip"}
-    except Exception:
-        pass
+    if online():
+        try:
+            d = requests.get("http://ip-api.com/json/?fields=status,lat,lon", timeout=4).json()
+            if d.get("status") == "success":
+                return {"lat": d["lat"], "lon": d["lon"], "fonte": "ip"}
+        except Exception:
+            pass
     h = cfg["home"]
     return {"lat": h["lat"], "lon": h["lon"], "fonte": "casa"}
 
@@ -323,6 +390,21 @@ def haversine(lat1, lon1, lat2, lon2):
     p1, p2 = math.radians(lat1), math.radians(lat2)
     a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
     return 6371000 * 2 * math.asin(math.sqrt(a))
+
+
+def bearing(lat1, lon1, lat2, lon2):
+    """Ângulo (0-360) da direção de origem para destino."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+
+def compass(graus):
+    """Converte o rumo em uma direção falada."""
+    nomes = ["norte", "nordeste", "leste", "sudeste", "sul", "sudoeste", "oeste", "noroeste"]
+    return nomes[int(((graus + 22.5) % 360) // 45)]
 
 
 # ---------------- Modo offline ----------------
@@ -348,15 +430,22 @@ def want_offline(cfg):
 
 def transcribe_local(cfg, path):
     o = cfg["offline"]
-    r = subprocess.run(["whisper-cli", "-m", o["whisper_model"], "-l", "pt", "-nt", "-np", "-t", "4", "-f", path],
+    exe = o.get("whisper_exe", "whisper-cli")
+    modelo = o.get("whisper_model", "/opt/pingente/models/whisper.bin")
+    if not os.path.exists(modelo):
+        raise RuntimeError("modelo do Whisper não encontrado em " + modelo)
+    idioma = (cfg.get("stt") or {}).get("language", "pt")
+    r = subprocess.run([exe, "-m", modelo, "-l", idioma, "-nt", "-np", "-t", "4", "-f", path],
                        capture_output=True, text=True, timeout=180)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr or "whisper-cli falhou")[-300:])
     return re.sub(r"[\[(].*?[\])]", "", r.stdout).strip()
 
 
 def llm_local(cfg, messages):
     o = cfg["offline"]
     r = requests.post(o["llm_url"].rstrip("/") + "/chat/completions", timeout=180,
-                      json={"model": "local", "messages": messages, "temperature": 0.5, "max_tokens": o.get("max_tokens", 80)})
+                      json={"model": "local", "messages": messages, "temperature": 0.5, "max_tokens": o.get("max_tokens", 120)})
     r.raise_for_status()
     return r.json()["choices"][0]["message"]["content"].strip()
 
@@ -370,23 +459,50 @@ _NUM = {"um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4, "cinco"
 
 
 def offline_route(text, funcs, state, ctx):
-    """Resolve sem LLM o que da: hora, contas, lembretes, modos. Devolve None se for papo livre."""
+    """Resolve sem LLM o que da: hora, contas, lembretes, modos e cache local.
+
+    Devolve None quando é papo livre (aí o modelo local responde).
+    """
     t = _norm(text)
-    if re.search(r"\b(clima|previsao|vai chover|temperatura|noticia|manchete|rota|navegar|navegacao|como chego|camera|foto|o que e isso)\b", t):
-        return "Estou sem internet agora. Isso eu só consigo fazer conectado."
+
+    def chama(nome, **kw):
+        f = funcs.get(nome)
+        if not f:
+            return None
+        try:
+            return f(**kw)
+        except Exception as e:
+            return f"Não consegui fazer isso agora: {e}"
+
     if re.search(r"que horas|horas sao|que dia|data de hoje|hora atual", t):
-        return funcs["hora_data"]()
+        return chama("hora_data")
     m = re.search(r"(timer|lembre|lembrete|avise|alarme).*?(\d+|" + "|".join(_NUM) + r")\s*(minutos?|min|segundos?|horas?)", t)
     if m:
         n = float(m.group(2)) if m.group(2).isdigit() else _NUM[m.group(2)]
         u = m.group(3)
         minutos = n / 60 if u.startswith("seg") else n * 60 if u.startswith("hora") else n
-        return funcs["lembrete"](minutos=minutos, texto="seu tempo acabou")
+        return chama("lembrete", minutos=minutos, texto="seu tempo acabou")
     if re.search(r"cancel\w*.*(timer|lembrete|alarme)", t):
-        return funcs["cancelar_lembretes"]()
+        return chama("cancelar_lembretes")
+    if re.search(r"\b(listar|quais)\b.*(lembrete|timer|alarme)", t):
+        return chama("listar_lembretes")
     if "modo estudo" in t:
         on = not re.search(r"desativ|deslig|sair|para(r)?\b", t)
-        return funcs["modo_estudo"](ativo=on)
+        return chama("modo_estudo", ativo=on)
+    if "modo tradutor" in t or "modo traducao" in t or "traduzir tudo" in t:
+        on = not re.search(r"desativ|deslig|sair|para(r)?\b", t)
+        return chama("modo_traducao", ativo=on, idioma="inglês")
+    if re.search(r"\b(clima|previsao|vai chover|temperatura|temperaturas)\b", t):
+        return chama("clima")
+    if re.search(r"\b(noticia|noticias|manchete|manchetes)\b", t):
+        return chama("noticias")
+    if re.search(r"\b(camera|foto|fotografa|fotografar|tira foto|o que e isso)\b", t):
+        return chama("olhar_camera")
+    if re.search(r"\b(rota|navegar|navegacao|como chego|me leva|ir para)\b", t):
+        m2 = re.search(r"(?:para|pra|ate)\s+(?:o |a |os |as )?(.+)$", t)
+        if m2:
+            return chama("navegar", destino=m2.group(1).strip())
+        return "Diga para onde você quer ir, por exemplo: navegar para a farmácia."
     if re.search(r"quanto (e|da|fica)|calcul|resultado de", t) and re.search(r"\d", t):
         e = t
         for a, b in ((" mais ", "+"), (" menos ", "-"), (" vezes ", "*"), (" multiplicado por ", "*"),
@@ -399,6 +515,5 @@ def offline_route(text, funcs, state, ctx):
         except Exception:
             return None
     if re.search(r"onde (eu )?estou|minha localizacao", t):
-        loc = ctx.location()
-        return f"Latitude {loc['lat']:.3f}, longitude {loc['lon']:.3f}."
+        return chama("onde_estou")
     return None

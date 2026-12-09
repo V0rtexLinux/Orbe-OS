@@ -1,12 +1,14 @@
 #!/bin/sh
-# Servidor do modelo local (API compativel com OpenAI em 127.0.0.1:8080)
+# Servidor do modelo local (API compatível com OpenAI em 127.0.0.1:8080).
+# Sobe antes do app (S60pingente); leva alguns segundos para carregar.
 MODEL=/opt/pingente/models/llm.gguf
 case "$1" in
   start)
     [ -f "$MODEL" ] || { echo "llama: sem modelo em $MODEL"; exit 0; }
     printf "Starting llama-server: "
     start-stop-daemon -S -b -m -p /var/run/llama.pid -x /usr/bin/llama-server -- \
-      -m "$MODEL" --host 127.0.0.1 --port 8080 -c 1024 -t 3 -np 1 && echo OK || echo FAIL ;;
+      -m "$MODEL" --host 127.0.0.1 --port 8080 -c 1024 -t 3 -np 1 \
+      --no-warmup --batch-size 128 --ubatch-size 128 && echo OK || echo FAIL ;;
   stop)
     start-stop-daemon -K -q -p /var/run/llama.pid; echo "llama stopped" ;;
   restart) "$0" stop; "$0" start ;;
