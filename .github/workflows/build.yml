@@ -18,11 +18,11 @@ jobs:
       - name: Baixar Buildroot (LTS 2026.02.3)
         run: git clone --depth 1 --branch 2026.02.3 https://github.com/buildroot/buildroot "$HOME/buildroot"
 
-      - name: Cache de downloads
-        uses: actions/cache@v4
+      - name: Restaurar cache de downloads
+        uses: actions/cache/restore@v4
         with:
           path: ~/dl
-          key: dl-${{ hashFiles('configs/pingente_defconfig') }}
+          key: dl-nenhum
           restore-keys: dl-
 
       - name: Configurar
@@ -46,6 +46,13 @@ jobs:
           set -eo pipefail
           cd "$HOME/buildroot"
           make BR2_DL_DIR="$HOME/dl" -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Salvar cache de downloads
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/dl
+          key: dl-${{ github.run_id }}
 
       - name: Compactar imagem
         run: xz -T0 -6 -c "$HOME/buildroot/output/images/sdcard.img" > pingente-sdcard.img.xz
