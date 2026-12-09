@@ -1,7 +1,23 @@
 # Pingente OS
 
 Sistema Linux mínimo (Buildroot 2026.02 LTS) para o **Pingente IA**: Raspberry Pi Zero 2 W + fone Bluetooth + botão push-to-talk.
-Boot direto no app (Python), com Wi-Fi, Bluetooth (PulseAudio), GPS (gpsd), hora por NTP e os módulos: clima, rotas/GPS, notícias, lembretes, calculadora, hora, modo estudo, tradutor e câmera.
+Boot direto no app (Python), com Wi-Fi opcional, Bluetooth (PulseAudio), GPS (gpsd) e os módulos: clima, rotas/GPS, notícias, lembretes, calculadora, hora, modo estudo, tradutor e câmera.
+
+## Funciona sem Wi-Fi
+O pingente escolhe sozinho a cada pergunta (`"modo": "auto"` no `config.json`):
+
+| | Com internet | Sem internet |
+|---|---|---|
+| Voz → texto | Whisper (Groq) | **whisper.cpp** (tiny, local) |
+| Cérebro | Llama (Groq) + ferramentas | **llama.cpp** com Gemma 3 270M (ou Qwen2.5 0.5B) local |
+| Texto → voz | Edge TTS (voz natural) | **espeak** (robótica) |
+| Módulos | todos | hora, contas, lembretes, modo estudo, coordenadas; clima, notícias, rota e câmera avisam que precisam de internet |
+
+Se a internet cair no meio de uma resposta, ele refaz a pergunta no modo offline. Para forçar: `"modo": "offline"` ou `"online"`.
+O modelo local roda com `llama-server` (API compatível com OpenAI, igual à do Ollama) em `127.0.0.1:8080`.
+O Ollama em si não roda aqui (não existe para ARM 32-bit e o Pi Zero 2 W tem só 512 MB de RAM).
+
+Limites reais do offline: o modelo é minúsculo (respostas simples e às vezes erradas) e cada resposta leva de 10 a 40 segundos. Sem RTC e sem internet, a hora é a última salva (pode atrasar).
 
 ## Como gerar a imagem
 1. No GitHub: **Settings → Secrets and variables → Actions** e crie:

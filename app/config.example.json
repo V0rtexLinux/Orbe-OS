@@ -25,5 +25,12 @@
     "lon": -47.8828,
     "cidade": "Brasília"
   },
-  "button_keycode": 183
+  "button_keycode": 183,
+  "modo": "auto",
+  "offline": {
+    "llm_url": "http://127.0.0.1:8080/v1",
+    "whisper_model": "/opt/pingente/models/whisper.bin",
+    "espeak_voice": "pt",
+    "max_tokens": 80
+  }
 }

@@ -16,24 +16,35 @@ def main():
     ctx = SimpleNamespace(cfg=cfg, say=voice.say, beep=voice.beep, state=state, location=lambda: core.get_location(cfg))
     tools, funcs = core.load_modules(ctx, os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules"))
     agent = core.Agent(cfg, tools, funcs, state)
+    agent.ctx = ctx
     print("Módulos:", ", ".join(funcs))
     busy = threading.Lock()
+
+    def turno(path, offline):
+        texto = core.transcribe_local(cfg, path) if offline else core.transcribe(cfg, path)
+        print("Você:", texto, "(offline)" if offline else "")
+        if not texto:
+            voice.say("Não entendi, tente de novo.", offline); return
+        reply = agent.ask_offline(texto) if offline else agent.ask(texto)
+        print("IA:", reply)
+        voice.say(reply, offline)
 
     def process(path):
         with busy:
             try:
-                texto = core.transcribe(cfg, path)
-                print("Você:", texto)
-                if not texto:
-                    voice.say("Não entendi, tente de novo."); return
-                reply = agent.ask(texto)
-                print("IA:", reply)
-                voice.say(reply)
+                offline = core.want_offline(cfg)
+                try:
+                    turno(path, offline)
+                except requests.exceptions.RequestException:
+                    if offline or cfg.get("modo", "auto") == "online":
+                        raise
+                    print("internet falhou no meio, usando o modo offline")
+                    turno(path, True)
             except requests.exceptions.RequestException:
-                voice.say("Estou sem conexão com a internet.")
+                voice.say("Estou sem conexão com a internet.", True)
             except Exception as e:
                 print("erro:", e)
-                voice.say("Deu um erro, tente de novo.")
+                voice.say("Deu um erro, tente de novo.", True)
             finally:
                 try: os.remove(path)
                 except OSError: pass

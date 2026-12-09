@@ -1,5 +1,5 @@
 """Núcleo do Pingente IA: config, áudio, voz (TTS), STT, LLM com ferramentas, GPS."""
-import asyncio, datetime, importlib.util, glob, json, math, os, queue, re, shutil, signal, socket, struct, subprocess, tempfile, threading, time, wave
+import asyncio, unicodedata, datetime, importlib.util, glob, json, math, os, queue, re, shutil, signal, socket, struct, subprocess, tempfile, threading, time, wave
 import requests
 
 CFG_PATH = os.environ.get("PINGENTE_CONFIG", "/opt/pingente/config.json")
@@ -95,6 +95,8 @@ class Voice:
     """Fila de fala: sintetiza a próxima frase enquanto toca a atual."""
     def __init__(self, cfg):
         self.voice = cfg["tts_voice"]
+        self.cfg = cfg
+        self.espeak_voice = cfg.get("offline", {}).get("espeak_voice", "pt")
         self.tq, self.pq = queue.Queue(), queue.Queue()
         self.gen, self.play, self.rec = 0, None, None
         threading.Thread(target=self._synth, daemon=True).start()
@@ -103,9 +105,11 @@ class Voice:
     def beep(self, freq=880, dur=0.1):
         subprocess.run(["paplay", _beep_wav(freq, dur)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
-    def say(self, text):
+    def say(self, text, offline=None):
+        if offline is None:
+            offline = want_offline(self.cfg)
         for s in split_sentences(clean(text)):
-            self.tq.put((self.gen, s))
+            self.tq.put((self.gen, s, offline))
 
     def wait(self):
         self.tq.join(); self.pq.join()
@@ -116,15 +120,32 @@ class Voice:
         if self.play and self.play.poll() is None:
             self.play.kill()
 
+    def _espeak(self, text):
+        path = tempfile.mktemp(suffix=".wav", dir="/tmp")
+        subprocess.run(["espeak", "-v", self.espeak_voice, "-s", "150", "-w", path, text],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40)
+        return path if os.path.exists(path) else None
+
     def _synth(self):
-        import edge_tts
+        try:
+            import edge_tts
+        except ImportError:
+            edge_tts = None
         while True:
-            gen, text = self.tq.get()
+            gen, text, offline = self.tq.get()
             try:
                 if gen == self.gen:
-                    path = tempfile.mktemp(suffix=".mp3", dir="/tmp")
-                    asyncio.run(edge_tts.Communicate(text, self.voice).save(path))
-                    self.pq.put((gen, path))
+                    path = None
+                    if not offline and edge_tts:
+                        try:
+                            path = tempfile.mktemp(suffix=".mp3", dir="/tmp")
+                            asyncio.run(edge_tts.Communicate(text, self.voice).save(path))
+                        except Exception as e:
+                            print("TTS online falhou, usando voz local:", e); path = None
+                    if path is None and shutil.which("espeak"):
+                        path = self._espeak(text)
+                    if path:
+                        self.pq.put((gen, path))
             except Exception as e:
                 print("erro TTS:", e)
             finally:
@@ -135,7 +156,10 @@ class Voice:
             gen, path = self.pq.get()
             try:
                 if gen == self.gen:
-                    self._play_mp3(path)
+                    if path.endswith(".wav"):
+                        self.play = _run(["paplay", path]); self.play.wait()
+                    else:
+                        self._play_mp3(path)
             finally:
                 try: os.remove(path)
                 except OSError: pass
@@ -229,6 +253,23 @@ class Agent:
                 msgs.append({"role": "tool", "tool_call_id": c["id"], "content": res[:1500]})
         return "Não consegui concluir isso."
 
+    def ask_offline(self, text):
+        direct = offline_route(text, self.funcs, self.state, self.ctx)
+        if direct:
+            self.history = (self.history + [{"role": "user", "content": text}, {"role": "assistant", "content": direct}])[-8:]
+            return direct
+        sysmsg = ("Você é o Pingente, um assistente de voz. Responda em português do Brasil, "
+                  "em no máximo 2 frases curtas, sem listas nem emojis.")
+        if self.state.get("modo") == "estudo":
+            sysmsg += " Explique de forma simples, passo a passo."
+        self.history = (self.history + [{"role": "user", "content": text}])[-6:]
+        try:
+            reply = llm_local(self.cfg, [{"role": "system", "content": sysmsg}] + self.history)
+        except requests.exceptions.RequestException:
+            return "O modelo local ainda está carregando. Tente de novo em instantes."
+        self.history.append({"role": "assistant", "content": reply})
+        return reply
+
 
 def load_modules(ctx, folder):
     """Cada arquivo em modules/ define register(ctx) -> lista de ferramentas."""
@@ -282,3 +323,82 @@ def haversine(lat1, lon1, lat2, lon2):
     p1, p2 = math.radians(lat1), math.radians(lat2)
     a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
     return 6371000 * 2 * math.asin(math.sqrt(a))
+
+
+# ---------------- Modo offline ----------------
+_net = {"t": 0.0, "ok": False}
+
+
+def online(cfg=None):
+    """Tem internet de verdade? (cache de 8 s)"""
+    if time.time() - _net["t"] < 8:
+        return _net["ok"]
+    try:
+        socket.create_connection(("1.1.1.1", 443), timeout=2).close(); ok = True
+    except OSError:
+        ok = False
+    _net["t"], _net["ok"] = time.time(), ok
+    return ok
+
+
+def want_offline(cfg):
+    m = cfg.get("modo", "auto")
+    return True if m == "offline" else False if m == "online" else not online(cfg)
+
+
+def transcribe_local(cfg, path):
+    o = cfg["offline"]
+    r = subprocess.run(["whisper-cli", "-m", o["whisper_model"], "-l", "pt", "-nt", "-np", "-t", "4", "-f", path],
+                       capture_output=True, text=True, timeout=180)
+    return re.sub(r"[\[(].*?[\])]", "", r.stdout).strip()
+
+
+def llm_local(cfg, messages):
+    o = cfg["offline"]
+    r = requests.post(o["llm_url"].rstrip("/") + "/chat/completions", timeout=180,
+                      json={"model": "local", "messages": messages, "temperature": 0.5, "max_tokens": o.get("max_tokens", 80)})
+    r.raise_for_status()
+    return r.json()["choices"][0]["message"]["content"].strip()
+
+
+def _norm(t):
+    return unicodedata.normalize("NFKD", t.lower()).encode("ascii", "ignore").decode()
+
+
+_NUM = {"um": 1, "uma": 1, "dois": 2, "duas": 2, "tres": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7,
+        "oito": 8, "nove": 9, "dez": 10, "quinze": 15, "vinte": 20, "trinta": 30, "meia": 0.5}
+
+
+def offline_route(text, funcs, state, ctx):
+    """Resolve sem LLM o que da: hora, contas, lembretes, modos. Devolve None se for papo livre."""
+    t = _norm(text)
+    if re.search(r"\b(clima|previsao|vai chover|temperatura|noticia|manchete|rota|navegar|navegacao|como chego|camera|foto|o que e isso)\b", t):
+        return "Estou sem internet agora. Isso eu só consigo fazer conectado."
+    if re.search(r"que horas|horas sao|que dia|data de hoje|hora atual", t):
+        return funcs["hora_data"]()
+    m = re.search(r"(timer|lembre|lembrete|avise|alarme).*?(\d+|" + "|".join(_NUM) + r")\s*(minutos?|min|segundos?|horas?)", t)
+    if m:
+        n = float(m.group(2)) if m.group(2).isdigit() else _NUM[m.group(2)]
+        u = m.group(3)
+        minutos = n / 60 if u.startswith("seg") else n * 60 if u.startswith("hora") else n
+        return funcs["lembrete"](minutos=minutos, texto="seu tempo acabou")
+    if re.search(r"cancel\w*.*(timer|lembrete|alarme)", t):
+        return funcs["cancelar_lembretes"]()
+    if "modo estudo" in t:
+        on = not re.search(r"desativ|deslig|sair|para(r)?\b", t)
+        return funcs["modo_estudo"](ativo=on)
+    if re.search(r"quanto (e|da|fica)|calcul|resultado de", t) and re.search(r"\d", t):
+        e = t
+        for a, b in ((" mais ", "+"), (" menos ", "-"), (" vezes ", "*"), (" multiplicado por ", "*"),
+                     (" dividido por ", "/"), (" elevado a ", "**"), (" x ", "*")):
+            e = e.replace(a, b)
+        e = re.sub(r"[^0-9+\-*/().,]", "", e).replace(",", ".")
+        try:
+            r = funcs["calcular"](expressao=e)
+            return "O resultado é " + r.replace(".", " vírgula ")
+        except Exception:
+            return None
+    if re.search(r"onde (eu )?estou|minha localizacao", t):
+        loc = ctx.location()
+        return f"Latitude {loc['lat']:.3f}, longitude {loc['lon']:.3f}."
+    return None
