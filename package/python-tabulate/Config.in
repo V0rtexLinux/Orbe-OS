@@ -1,0 +1,5 @@
+config BR2_PACKAGE_PYTHON_TABULATE
+	bool "python-tabulate"
+	depends on BR2_PACKAGE_PYTHON3
+	help
+	  tabulate (wheel pura Python do PyPI).

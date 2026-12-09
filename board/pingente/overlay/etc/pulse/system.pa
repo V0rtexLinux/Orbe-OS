@@ -1,0 +1,7 @@
+#!/usr/bin/pulseaudio -nF
+load-module module-udev-detect
+load-module module-native-protocol-unix auth-anonymous=1 socket=/var/run/pulse/native
+load-module module-bluetooth-policy
+load-module module-bluetooth-discover
+load-module module-switch-on-connect
+load-module module-always-sink

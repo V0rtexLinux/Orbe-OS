@@ -1,0 +1,62 @@
+name: Build Pingente OS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Dependências do host
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libncurses-dev libssl-dev bc cpio rsync unzip wget file python3 git libelf-dev flex bison xz-utils
+
+      - name: Baixar Buildroot (LTS 2026.02.3)
+        run: git clone --depth 1 --branch 2026.02.3 https://github.com/buildroot/buildroot "$HOME/buildroot"
+
+      - name: Cache de downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/dl
+          key: dl-${{ hashFiles('configs/pingente_defconfig') }}
+          restore-keys: dl-
+
+      - name: Configurar
+        env:
+          ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+        run: |
+          cd "$HOME/buildroot"
+          make BR2_EXTERNAL="$GITHUB_WORKSPACE" pingente_defconfig
+          if [ -n "$ROOT_PASSWORD" ]; then
+            sed -i "s|^BR2_TARGET_GENERIC_ROOT_PASSWD=.*|BR2_TARGET_GENERIC_ROOT_PASSWD=\"$ROOT_PASSWORD\"|" .config
+            make olddefconfig
+          fi
+
+      - name: Compilar (leva de 1 a 2 horas)
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          WIFI_PSK: ${{ secrets.WIFI_PSK }}
+          BT_MAC: ${{ secrets.BT_MAC }}
+        run: |
+          set -eo pipefail
+          cd "$HOME/buildroot"
+          make BR2_DL_DIR="$HOME/dl" -j"$(nproc)" 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Compactar imagem
+        run: xz -T0 -6 -c "$HOME/buildroot/output/images/sdcard.img" > pingente-sdcard.img.xz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pingente-sdcard
+          path: pingente-sdcard.img.xz
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: build.log

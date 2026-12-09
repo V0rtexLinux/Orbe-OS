@@ -1,0 +1,29 @@
+{
+  "stt": {
+    "base_url": "https://api.groq.com/openai/v1",
+    "api_key": "",
+    "model": "whisper-large-v3-turbo",
+    "language": "pt"
+  },
+  "llm": {
+    "base_url": "https://api.groq.com/openai/v1",
+    "api_key": "",
+    "model": "llama-3.3-70b-versatile"
+  },
+  "vision": {
+    "base_url": "https://api.groq.com/openai/v1",
+    "api_key": "",
+    "model": "meta-llama/llama-4-scout-17b-16e-instruct"
+  },
+  "tts_voice": "pt-BR-FranciscaNeural",
+  "button_gpio": 17,
+  "led_gpio": 27,
+  "bt_mac": "",
+  "gps": true,
+  "home": {
+    "lat": -15.7939,
+    "lon": -47.8828,
+    "cidade": "Brasília"
+  },
+  "button_keycode": 183
+}

@@ -1,0 +1,9 @@
+config BR2_PACKAGE_PYTHON_EDGE_TTS
+	bool "python-edge-tts"
+	depends on BR2_PACKAGE_PYTHON3
+	select BR2_PACKAGE_PYTHON_AIOHTTP
+	select BR2_PACKAGE_PYTHON_CERTIFI
+	select BR2_PACKAGE_PYTHON_TABULATE
+	select BR2_PACKAGE_PYTHON_TYPING_EXTENSIONS
+	help
+	  edge-tts (wheel pura Python do PyPI).

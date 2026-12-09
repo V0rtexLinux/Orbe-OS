@@ -1,0 +1,11 @@
+#!/bin/sh
+case "$1" in
+  start)
+    printf "Starting pingente: "
+    start-stop-daemon -S -b -m -p /var/run/pingente.pid -x /opt/pingente/run.sh && echo OK || echo FAIL ;;
+  stop)
+    printf "Stopping pingente: "
+    start-stop-daemon -K -q -p /var/run/pingente.pid; pkill -f /opt/pingente/main.py; echo OK ;;
+  restart) "$0" stop; "$0" start ;;
+  *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac
