@@ -8,12 +8,14 @@ import core
 
 def main():
     cfg = core.load_cfg()
+    screen = core.ScreenSerial(cfg)
     if not cfg["llm"]["api_key"]:
         print("AVISO: falta api_key em /opt/pingente/config.json (ou variável GROQ_API_KEY)")
     voice = core.Voice(cfg)
     core.connect_bt(cfg)
     state = {"modo": "normal", "materia": "", "traducao": ""}
-    ctx = SimpleNamespace(cfg=cfg, say=voice.say, beep=voice.beep, state=state, location=lambda: core.get_location(cfg))
+    ctx = SimpleNamespace(cfg=cfg, say=voice.say, beep=voice.beep, state=state,
+                          location=lambda: core.get_location(cfg), screen=screen.send)
     tools, funcs = core.load_modules(ctx, os.path.join(os.path.dirname(os.path.abspath(__file__)), "modules"))
     agent = core.Agent(cfg, tools, funcs, state)
     agent.ctx = ctx
@@ -26,6 +28,7 @@ def main():
         if not texto:
             voice.say("Não entendi, tente de novo.", offline); return
         reply = agent.ask_offline(texto) if offline else agent.ask(texto)
+        screen.send("text", {"text": reply})
         print("IA:", reply)
         voice.say(reply, offline)
 

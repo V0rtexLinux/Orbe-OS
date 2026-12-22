@@ -1,6 +1,7 @@
 """Núcleo do Pingente IA: config, áudio, voz (TTS), STT, LLM com ferramentas, GPS."""
 import asyncio, unicodedata, datetime, importlib.util, glob, json, math, os, queue, re, shutil, signal, socket, struct, subprocess, tempfile, threading, time, wave
 import requests
+from screen_serial import ScreenSerial
 
 CFG_PATH = os.environ.get("PINGENTE_CONFIG", "/opt/pingente/config.json")
 DEFAULT = {
