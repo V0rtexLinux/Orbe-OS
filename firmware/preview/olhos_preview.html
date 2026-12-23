@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Orbe-OS · preview dos olhos (466x466)</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee;
+         display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px; }
+  h1 { font-size: 16px; font-weight: 600; margin: 0; }
+  #wrap { position: relative; width: 466px; height: 466px; border-radius: 50%; overflow: hidden;
+          box-shadow: 0 0 0 2px #333, 0 0 0 8px #1a1a1a; background: #000; }
+  canvas { width: 100%; height: 100%; display: block; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 560px; }
+  button { background: #222; color: #eee; border: 1px solid #444; border-radius: 8px;
+           padding: 8px 14px; font-size: 14px; cursor: pointer; }
+  button:hover { background: #2e2e2e; }
+  button.on { background: #1d4ed8; border-color: #3b82f6; }
+  #status { font-size: 13px; color: #9ca3af; }
+  @media (max-width: 520px) { #wrap { width: 320px; height: 320px; } }
+</style>
+</head>
+<body>
+<h1>RoboEyes na tela 466x466 · olhos 130x150, raio 48, espaço 56</h1>
+<div id="wrap"><canvas id="c" width="466" height="466"></canvas></div>
+<div class="bar" id="moods">
+  <button data-mood="default" class="on">default</button>
+  <button data-mood="happy">happy</button>
+  <button data-mood="tired">tired</button>
+  <button data-mood="angry">angry</button>
+</div>
+<div class="bar">
+  <button id="bBlink">blink</button>
+  <button id="bConfused">confused</button>
+  <button id="bLaugh">laugh</button>
+  <button id="bLook">look (curiosidade)</button>
+  <button id="bIdle">idle</button>
+</div>
+<div class="bar">
+  <button data-pos="default" class="on">pos default</button>
+  <button data-pos="N">N</button>
+  <button data-pos="E">E</button>
+  <button data-pos="S">S</button>
+  <button data-pos="O">O</button>
+</div>
+<div id="status"></div>
+
+<script>
+// Mesmos parâmetros do firmware (orbe_screen_bridge.ino)
+const W = 130, H = 150, R = 48, GAP = 56, FPS = 30;
+const CW = 466, CH = 466;
+const X = (CW - (2 * W + GAP)) / 2; // 75
+const Y = (CH - H) / 2;             // 158
+const WHITE = '#ffffff', BLACK = '#000000';
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d', { alpha: false });
+
+const state = {
+  mood: 'default',
+  autoBlink: true,
+  curiosity: false,
+  idle: false,
+  pos: 'default',
+  // one-shots (ms restantes)
+  blinkT: 0, confusedT: 0, laughT: 0,
+  nextBlink: 3 + Math.random() * 3,
+  idleAngle: 0,
+};
+
+const POS = {
+  default: { x: 0, y: 0 },
+  N: { x: 0, y: -1 }, E: { x: 1, y: 0 },
+  S: { x: 0, y: 1 }, O: { x: -1, y: 0 },
+};
+
+function roundRectPath(c, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+function drawEye(ex, ey, ew, eh, mood, mirror) {
+  if (eh < 1) eh = 1;
+  ctx.fillStyle = WHITE;
+  roundRectPath(ctx, ex, ey, ew, eh, R * (eh / H));
+  ctx.fill();
+
+  ctx.fillStyle = BLACK;
+  if (mood === 'happy') {
+    // recorte elíptico na base: olho vira um arco (sorriso)
+    ctx.beginPath();
+    ctx.ellipse(ex + ew / 2, ey + eh, ew * 0.66, eh * 0.58, 0, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (mood === 'tired') {
+    // pálpebra superior descida
+    ctx.fillRect(ex - 2, ey - 2, ew + 4, eh * 0.42);
+  } else if (mood === 'angry') {
+    // canto interno cortado em diagonal (sobrancelha)
+    ctx.beginPath();
+    if (!mirror) { // olho esquerdo: corta em cima à direita
+      ctx.moveTo(ex + ew + 2, ey - 2);
+      ctx.lineTo(ex + ew + 2, ey + eh * 0.36);
+      ctx.lineTo(ex + ew * 0.28, ey - 2);
+    } else {       // olho direito: corta em cima à esquerda
+      ctx.moveTo(ex - 2, ey - 2);
+      ctx.lineTo(ex - 2, ey + eh * 0.36);
+      ctx.lineTo(ex + ew * 0.72, ey - 2);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
+function drawText(txt, alpha) {
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = WHITE;
+  ctx.font = '600 64px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(txt, CW / 2, CH / 2);
+  ctx.globalAlpha = 1;
+}
+
+let last = performance.now();
+let textFade = 0;          // 1 = mostrando tela text
+let pendingText = null;
+
+function render(now) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  const ms = dt * 1000;
+
+  // ---------- timers ----------
+  if (state.autoBlink) {
+    state.nextBlink -= dt;
+    if (state.nextBlink <= 0) {
+      state.blinkT = 140;
+      state.nextBlink = 3 + Math.random() * 3;
+    }
+  }
+  state.blinkT = Math.max(0, state.blinkT - ms);
+  state.confusedT = Math.max(0, state.confusedT - ms);
+  state.laughT = Math.max(0, state.laughT - ms);
+  if (state.idle) state.idleAngle += dt * 1.2;
+
+  ctx.fillStyle = BLACK;
+  ctx.fillRect(0, 0, CW, CH);
+
+  if (textFade > 0) {
+    drawText(pendingText || 'oi', Math.min(1, textFade));
+    textFade = Math.max(0, textFade - dt * 2.5);
+    requestAnimationFrame(render);
+    return;
+  }
+
+  // ---------- deslocamentos ----------
+  let dx = 0, dy = 0, eyeScale = 1, yOffL = 0, yOffR = 0;
+
+  const dir = POS[state.pos] || POS.default;
+  if (state.pos !== 'default') {
+    dx = dir.x * 14; dy = dir.y * 12;
+  }
+  if (state.curiosity) {
+    // curiosidade: olha para o lado e alarga levemente
+    dx += 16; dy -= 6; eyeScale = 1.06;
+  }
+  if (state.idle) {
+    dx += Math.sin(state.idleAngle) * 14;
+    dy += Math.cos(state.idleAngle * 0.8) * 8;
+  }
+  let mood = state.mood;
+  if (state.laughT > 0) {
+    mood = 'happy';
+    dy += Math.sin(now / 28) * 6; // tremor vertical
+  }
+  if (state.confusedT > 0) {
+    dx += Math.sin(now / 22) * 6;
+    yOffL = -4; yOffR = 4;
+  }
+  if (state.blinkT > 0) eyeScale *= 0.06;
+
+  const ew = W * eyeScale, eh = H * eyeScale;
+  const shift = ((H - eh) / 2) + ((W - ew) / 2) * 0; // fecha pelo centro vertical
+  const xL = X + dx;
+  const xR = X + W + GAP + dx;
+  const yBase = Y + dy + (H - eh) / 2;
+
+  drawEye(xL, yBase + yOffL, ew, eh, mood, false);
+  drawEye(xR, yBase + yOffR, ew, eh, mood, true);
+
+  requestAnimationFrame(render);
+}
+requestAnimationFrame(render);
+
+// ---------- controles ----------
+function onlyActive(sel, el) {
+  document.querySelectorAll(sel).forEach(b => b.classList.remove('on'));
+  el.classList.add('on');
+}
+document.querySelectorAll('#moods button').forEach(b => b.onclick = () => {
+  state.mood = b.dataset.mood;
+  onlyActive('#moods button', b);
+  updateStatus();
+});
+document.querySelectorAll('[data-pos]').forEach(b => b.onclick = () => {
+  state.pos = b.dataset.pos;
+  onlyActive('[data-pos]', b);
+  updateStatus();
+});
+const bLook = document.getElementById('bLook');
+bLook.onclick = () => { state.curiosity = !state.curiosity; bLook.classList.toggle('on', state.curiosity); };
+const bIdle = document.getElementById('bIdle');
+bIdle.onclick = () => { state.idle = !state.idle; bIdle.classList.toggle('on', state.idle); };
+document.getElementById('bBlink').onclick = () => { state.blinkT = 140; };
+document.getElementById('bConfused').onclick = () => { state.confusedT = 600; };
+document.getElementById('bLaugh').onclick = () => { state.laughT = 500; };
+function updateStatus() {
+  document.getElementById('status').textContent =
+    `mood=${state.mood} · pos=${state.pos} · look=${state.curiosity ? 1 : 0} · idle=${state.idle ? 1 : 0} · ${FPS} fps alvo · olho em x=${X}, y=${Y}`;
+}
+updateStatus();
+</script>
+</body>
+</html>

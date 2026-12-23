@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Orbe-OS · RoboEyes na tela 466x466</title>
+<style>
+  html,body{margin:0;height:100%;background:#0c1016;color:#e8edf5;font:14px/1.4 system-ui,Segoe UI,Roboto,sans-serif;overflow:hidden}
+  #wrap{height:100%;display:flex;align-items:center;justify-content:center}
+  canvas{display:block;max-width:100%;max-height:100%}
+  #ui{position:absolute;left:16px;top:16px;background:#161d27d9;border:1px solid #2c3848;border-radius:14px;padding:12px 14px;max-width:260px}
+  h1{font-size:14px;margin:0 0 2px;letter-spacing:.2px}
+  p{margin:0 0 10px;color:#93a1b4;font-size:12px}
+  .row{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+  button{background:#1f2a38;color:#dbe5f2;border:1px solid #34445a;border-radius:8px;padding:5px 9px;font-size:12px;cursor:pointer}
+  button:hover{background:#273548}
+  button.on{background:#2a6fb0;border-color:#4b9be0;color:#fff}
+  .lbl{font-size:11px;color:#7f8ea3;text-transform:uppercase;letter-spacing:.6px;margin-top:8px}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="960" height="560"></canvas></div>
+<div id="ui">
+  <h1>Orbe-OS com RoboEyes</h1>
+  <p>Mock-up da tela 1,75" (466x466) no corpo 86x38x17 mm. Clique e gire o dispositivo de leve.</p>
+  <div class="lbl">Mood</div>
+  <div class="row" id="moods"></div>
+  <div class="lbl">Animação</div>
+  <div class="row" id="anims"></div>
+  <div class="lbl">Olhar</div>
+  <div class="row" id="looks"></div>
+  <div class="lbl">Cor dos olhos</div>
+  <div class="row">
+    <button id="cWhite" class="on">Branco</button>
+    <button id="cCyan">Ciano</button>
+  </div>
+</div>
+<script>
+// Parametros do RoboEyes (@Japa): tela 466x466, olho 130x150, raio 48, espaco 56,
+// posicao inicial x=75, y=158. O desenho abaixo reproduz esses numeros.
+const S = 466;               // resolucao logica da tela
+const EYE_W = 130, EYE_H = 150, EYE_R = 48, EYE_SPACE = 56;
+const EYE_L = { x: 75, y: 158 };
+const EYE_RPOS = { x: 75 + EYE_SPACE + EYE_W, y: 158 };
+const state = { mood: 'default', anim: null, animT: 0, look: 'center',
+                color: '#f4f8ff', blinkAt: 1.5, blinkT: 0, t: 0 };
+
+const c = document.getElementById('c'), ctx = c.getContext('2d');
+const BG = '#070b11';
+
+function roundRect(g,x,y,w,h,r){
+  r = Math.min(r, w/2, h/2);
+  g.beginPath();
+  g.moveTo(x+r,y);
+  g.arcTo(x+w,y,x+w,y+h,r);
+  g.arcTo(x+w,y+h,x,y+h,r);
+  g.arcTo(x,y+h,x,y,r);
+  g.arcTo(x,y,x+w,y,r);
+  g.closePath();
+}
+
+// Desenha um olho na tela logica 466x466.
+function drawEye(g, ox, oy, side, st){
+  const t = st.t;
+  let w = EYE_W, h = EYE_H, rx = EYE_W/2, sx = ox, sy = oy;
+  // ---- animacoes ----
+  if (st.anim === 'laugh' && st.animT < 0.5){
+    sy += Math.sin(t * 42) * 7;             // tremor vertical da risada
+  }
+  if (st.anim === 'confused' && st.animT < 0.8){
+    w *= side < 0 ? 0.86 : 1.0;
+    if (side > 0) sy -= 8;
+  }
+  if (st.anim === 'blink' || st.blinkT > 0){
+    h *= Math.max(0.08, Math.abs(Math.cos(t * 16)) * 0.25);
+  }
+  // ---- humor: palpebras ----
+  const mood = st.mood;
+  const happy = mood === 'happy' || (st.anim === 'laugh' && st.animT < 0.5);
+  const tired = mood === 'tired';
+  const angry = mood === 'angry';
+
+  // Posicao do olhar dentro do campo util (limite ~58 px horizontal)
+  const lookOff = st.look === 'right' ? 58 : 0;
+
+  // olho base (pilula arredondada)
+  g.save();
+  roundRect(g, rx + lookOff, sy, w, h, EYE_R);
+  g.fillStyle = st.color;
+  g.fill();
+
+  // recortes de palpebra desenhados na cor da tela
+  g.fillStyle = BG;
+  if (happy){
+    // palpebra inferior sobe, deixando o olho mais baixo e sorridente
+    const lid = h * 0.34;
+    g.fillRect(rx - 10 + lookOff, sy + h - lid, w + 20, lid + 10);
+    roundRect(g, rx + lookOff, sy + h - lid - 6, w, 20, 10); // curva suave da borda
+  }
+  if (tired){
+    const lid = h * 0.38;
+    g.fillRect(rx - 10 + lookOff, sy - 10, w + 20, lid + 10);
+    roundRect(g, rx + lookOff, sy + lid - 8, w, 16, 8);
+  }
+  if (angry){
+    // canto superior interno desce: sobrancelha raivosa
+    const drop = h * 0.42;
+    g.beginPath();
+    if (side < 0){ g.moveTo(rx + lookOff, sy - 10); g.lineTo(rx + lookOff + w*0.95, sy - 10); g.lineTo(rx + lookOff + w, sy + drop*0.15); }
+    else { g.moveTo(rx + lookOff + w, sy - 10); g.lineTo(rx + lookOff + w*0.05, sy - 10); g.lineTo(rx + lookOff, sy + drop*0.15); }
+    g.closePath(); g.fill();
+  }
+  g.restore();
+}
+
+// Tela 466x466 renderizada dentro de um quadrado de tamanho px.
+function renderScreen(px){
+  // fundo da tela
+  const off = document.createElement('canvas'); off.width = S; off.height = S;
+  const g = off.getContext('2d');
+  g.fillStyle = BG; g.fillRect(0,0,S,S);
+
+  // glow suave atras dos olhos
+  g.save();
+  g.filter = 'blur(18px)';
+  g.globalAlpha = 0.35;
+  g.fillStyle = state.color;
+  g.beginPath(); g.ellipse(230 + (state.look==='right'?50:0), 235, 150, 80, 0, 0, Math.PI*2); g.fill();
+  g.restore();
+
+  const st = state;
+  const cy = 12; // leve deslocamento vertical (posicao configurada y=158 ja no olho)
+  drawEye(g, EYE_L.x, EYE_L.y, -1, st);
+  drawEye(g, EYE_RPOS.x, EYE_RPOS.y, +1, st);
+
+  return off;
+}
+
+function drawDevice(){
+  const W = c.width, H = c.height;
+  ctx.clearRect(0,0,W,H);
+  // fundo
+  const bg = ctx.createRadialGradient(W*0.5, H*0.45, 40, W*0.5, H*0.5, 620);
+  bg.addColorStop(0, '#18202b'); bg.addColorStop(1, '#0a0e14');
+  ctx.fillStyle = bg; ctx.fillRect(0,0,W,H);
+
+  // corpo: 86 x 38 x 17 mm, frente 86x38. Escala 7.6 px/mm => 654 x 289
+  const mm = 7.6, bw = 86*mm, bh = 38*mm, r = 14*mm;
+  const bx = (W - bw)/2, by = (H - bh)/2 + 30;
+  ctx.save();
+  // sombra
+  ctx.shadowColor = '#000a'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 18;
+  const body = ctx.createLinearGradient(0, by, 0, by + bh);
+  body.addColorStop(0, '#2a323d'); body.addColorStop(0.5, '#1c222b'); body.addColorStop(1, '#12171d');
+  roundRect(ctx, bx, by, bw, bh, r);
+  ctx.fillStyle = body; ctx.fill();
+  ctx.restore();
+
+  // brilho PETG
+  ctx.save();
+  roundRect(ctx, bx, by, bw, bh, r); ctx.clip();
+  const gloss = ctx.createLinearGradient(bx, by, bx + bw, by + bh);
+  gloss.addColorStop(0, '#ffffff18'); gloss.addColorStop(0.35, '#ffffff05'); gloss.addColorStop(1, '#ffffff00');
+  ctx.fillStyle = gloss; ctx.fillRect(bx, by, bw, bh);
+  // linhas de camada discretas (PETG impresso em 0,20 mm)
+  ctx.globalAlpha = 0.06; ctx.strokeStyle = '#cfd9e6';
+  for (let y = by + 22; y < by + bh; y += 7){ ctx.beginPath(); ctx.moveTo(bx, y); ctx.lineTo(bx+bw, y); ctx.stroke(); }
+  ctx.restore();
+  roundRect(ctx, bx, by, bw, bh, r);
+  ctx.strokeStyle = '#3a4656'; ctx.lineWidth = 1.5; ctx.stroke();
+
+  // tela: 1,75" -> ~32 mm de lado => 32*7.6 = 243 px
+  const s = 32*mm, sx = bx + (bw - s)/2, sy = by + (bh - s)/2;
+  ctx.save();
+  roundRect(ctx, sx - 4, sy - 4, s + 8, s + 8, 16);
+  ctx.fillStyle = '#05080c'; ctx.fill();
+  roundRect(ctx, sx, sy, s, s, 13); ctx.clip();
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(renderScreen(s), sx, sy, s, s);
+  // reflexo do vidro
+  const gl = ctx.createLinearGradient(sx, sy, sx + s, sy + s);
+  gl.addColorStop(0, '#ffffff20'); gl.addColorStop(0.45, '#ffffff04'); gl.addColorStop(1, '#ffffff00');
+  ctx.fillStyle = gl; ctx.fillRect(sx, sy, s, s);
+  ctx.restore();
+  roundRect(ctx, sx, sy, s, s, 13); ctx.strokeStyle = '#2a3442'; ctx.lineWidth = 1; ctx.stroke();
+
+  // botoes fisicos na lateral esquerda (dois furos vistos na carcaça)
+  for (const dx of [70, 118]){
+    ctx.beginPath(); ctx.arc(bx - 1, by + bh/2 - 20 + (dx-70)*0.55, 7, 0, Math.PI*2);
+    ctx.fillStyle = '#0c1016'; ctx.fill(); ctx.strokeStyle = '#3a4656'; ctx.stroke();
+  }
+  // rotulo
+  ctx.fillStyle = '#7f8ea3'; ctx.font = '12px system-ui,Segoe UI,sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('Corpo 86 x 38 x 17 mm  ·  PETG  ·  tela 1,75" 466 x 466  ·  mock-up, nao e o STL final', W/2, by + bh + 46);
+  ctx.fillStyle = '#5c6a7c'; ctx.font = '11px system-ui,Segoe UI,sans-serif';
+  ctx.fillText('Olhos 130 x 150, raio 48, espaco 56, posicao x=75 y=158 (parametros do RoboEyes)', W/2, by + bh + 66);
+}
+
+// loop de animacao
+let last = performance.now();
+function frame(now){
+  const dt = Math.min(0.05, (now - last)/1000); last = now; state.t += dt;
+  if (state.anim){ state.animT += dt; if (state.animT > 0.9 && state.anim !== 'confused') state.anim = null; if (state.anim === 'confused' && state.animT > 0.9) state.anim = null; }
+  if (state.blinkT > 0){ state.blinkT -= dt; if (state.blinkT < 0) state.blinkT = 0; }
+  state.blinkAt -= dt;
+  if (state.blinkAt <= 0){ state.blinkT = 0.12; state.blinkAt = 3 + Math.random()*3; }
+  drawDevice();
+  requestAnimationFrame(frame);
+}
+
+// UI
+const moods = [['default','Padrao'],['happy','Feliz'],['tired','Sonolento'],['angry','Bravo']];
+const anims = [['blink','Piscar'],['laugh','Rir'],['confused','Confuso']];
+const looks = [['center','Centro'],['right','Direita (E)']];
+function mk(host, defs, key){
+  defs.forEach(([v,label])=>{
+    const b = document.createElement('button'); b.textContent = label;
+    b.onclick = ()=>{ state[key] = v; if (key==='anim'){ state.animT = 0; } host.querySelectorAll('button').forEach(x=>x.classList.remove('on')); b.classList.add('on'); };
+    host.appendChild(b);
+  });
+}
+mk(document.getElementById('moods'), moods, 'mood');
+mk(document.getElementById('anims'), anims, 'anim');
+mk(document.getElementById('looks'), looks, 'look');
+document.querySelector('#moods button').classList.add('on');
+document.getElementById('cWhite').onclick = e=>{ state.color='#f4f8ff'; e.target.classList.add('on'); document.getElementById('cCyan').classList.remove('on'); };
+document.getElementById('cCyan').onclick = e=>{ state.color='#3fe0ff'; e.target.classList.add('on'); document.getElementById('cWhite').classList.remove('on'); };
+document.getElementById('moods').querySelector('button').click();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="640" viewBox="0 0 1180 640" font-family="Segoe UI, Arial, sans-serif">
+  <rect width="1180" height="640" fill="#111113"/>
+  <text x="40" y="44" fill="#f4f4f5" font-size="22" font-weight="600">Orbe-OS · olhos RoboEyes na tela AMOLED 466x466</text>
+  <text x="40" y="70" fill="#a1a1aa" font-size="14">Geometria do firmware (setupEyes): olho 130x150 px, raio 48, vão 56, centro em (75,158). Mood DEFAULT. Desenho ilustrativo, não é render da placa.</text>
+
+  <!-- Painel A: tela com medidas -->
+  <text x="40" y="108" fill="#f4f4f5" font-size="15" font-weight="600">A. Centralizado (boot e volta de text → eyes)</text>
+  <g transform="translate(40,124)">
+    <rect x="-14" y="-14" width="494" height="494" rx="54" fill="#1c1c1f" stroke="#3f3f46" stroke-width="2"/>
+    <rect x="0" y="0" width="466" height="466" rx="42" fill="#000"/>
+    <!-- olhos -->
+    <rect x="75" y="158" width="130" height="150" rx="48" fill="#ffffff"/>
+    <rect x="261" y="158" width="130" height="150" rx="48" fill="#ffffff"/>
+    <!-- cotas -->
+    <g stroke="#60a5fa" stroke-width="1.5" fill="none">
+      <line x1="75" y1="150" x2="75" y2="340"/>
+      <line x1="261" y1="150" x2="261" y2="340"/>
+      <line x1="75" y1="330" x2="205" y2="330"/>
+      <line x1="261" y1="330" x2="391" y2="330"/>
+      <line x1="205" y1="330" x2="261" y2="330"/>
+      <line x1="420" y1="158" x2="420" y2="308"/>
+      <line x1="75" y1="430" x2="391" y2="430"/>
+      <line x1="0" y1="430" x2="75" y2="430" stroke="#71717a"/>
+    </g>
+    <g fill="#93c5fd" font-size="13">
+      <text x="122" y="324" text-anchor="middle">130</text>
+      <text x="320" y="324" text-anchor="middle">130</text>
+      <text x="233" y="324" text-anchor="middle">56</text>
+      <text x="428" y="238">150</text>
+      <text x="233" y="448" text-anchor="middle">316 = 130 + 56 + 130</text>
+      <text x="37" y="448" text-anchor="middle" fill="#a1a1aa">75</text>
+    </g>
+    <text x="233" y="480" text-anchor="middle" fill="#a1a1aa" font-size="13">margem lateral 75 · topo/base 158</text>
+  </g>
+
+  <!-- Painel B: posições do olhar -->
+  <text x="600" y="108" fill="#f4f4f5" font-size="15" font-weight="600">B. Olhar: pos</text>
+  <g transform="translate(600,124)">
+    <rect x="-14" y="-14" width="494" height="494" rx="54" fill="#1c1c1f" stroke="#3f3f46" stroke-width="2"/>
+    <rect x="0" y="0" width="466" height="466" rx="42" fill="#000"/>
+    <!-- referência: posição central em contorno -->
+    <rect x="75" y="158" width="130" height="150" rx="48" fill="none" stroke="#3f3f46" stroke-width="1.5" stroke-dasharray="6 6"/>
+    <rect x="261" y="158" width="130" height="150" rx="48" fill="none" stroke="#3f3f46" stroke-width="1.5" stroke-dasharray="6 6"/>
+    <!-- olhar para a direita (E), deslocamento típico da lib, ilustrativo -->
+    <rect x="115" y="158" width="130" height="150" rx="48" fill="#ffffff"/>
+    <rect x="301" y="158" width="130" height="150" rx="48" fill="#ffffff"/>
+    <!-- mini telas de referência -->
+    <g transform="translate(0,0)" fill="#a1a1aa" font-size="12">
+      <text x="233" y="472" text-anchor="middle">contorno = posição central · sólido = olhar E (deslocamento ilustrativo)</text>
+    </g>
+    <!-- legenda de posições -->
+    <g transform="translate(20,392)" fill="#a1a1aa" font-size="13">
+      <text x="0" y="0">Posições aceitas: DEFAULT, N, NE, E, SE, S, SW, W, NW</text>
+      <text x="0" y="20">Moods: default · happy · tired · angry</text>
+      <text x="0" y="40">Animações: blink · confused · laugh</text>
+    </g>
+  </g>
+
+  <!-- Notas -->
+  <g transform="translate(600,560)" fill="#a1a1aa" font-size="13">
+    <text x="0" y="0">• Tela preta, olhos brancos (EYE_COLOR = RGB565_WHITE). Azul-ciano trocando para RGB565_CYAN.</text>
+    <text x="0" y="20">• Piscada automática a cada 3 a 6 s, 30 fps alvo; se engasgar, baixar para 20 fps.</text>
+    <text x="0" y="40">• Comandos: {"screen":"eyes","data":{"mood":"happy","anim":"laugh","pos":"E","blink":1,"look":1}}</text>
+  </g>
+</svg>
