@@ -14,6 +14,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Validar scripts e testes automatizados
+        run: |
+          for s in board/pingente/post-build.sh board/pingente/overlay/etc/init.d/S* app/run.sh app/bt.sh; do
+            sh -n "$s"
+          done
+          python3 -W error::ResourceWarning -m unittest discover -s tests -v
+
       - name: Dependências do host
         run: |
           sudo apt-get update
@@ -36,7 +43,23 @@ jobs:
           cd "$HOME/buildroot"
           make BR2_EXTERNAL="$GITHUB_WORKSPACE" pingente_defconfig
           if [ -n "$ROOT_PASSWORD" ]; then
-            sed -i "s|^BR2_TARGET_GENERIC_ROOT_PASSWD=.*|BR2_TARGET_GENERIC_ROOT_PASSWD=\"$ROOT_PASSWORD\"|" .config
+            python3 - <<'PY'
+          import os, re, sys
+          raw_pw = os.environ["ROOT_PASSWORD"].replace("\r", "").replace("\n", "")
+          pw = raw_pw.replace("\\", "\\\\").replace('"', '\\"')
+          with open(".config", "r", encoding="utf-8") as f:
+              txt = f.read()
+          txt, count = re.subn(
+              r"^BR2_TARGET_GENERIC_ROOT_PASSWD=.*$",
+              lambda _: f'BR2_TARGET_GENERIC_ROOT_PASSWD="{pw}"',
+              txt,
+              flags=re.MULTILINE,
+          )
+          if count != 1:
+              sys.exit(f"falha ao aplicar BR2_TARGET_GENERIC_ROOT_PASSWD (count={count})")
+          with open(".config", "w", encoding="utf-8") as f:
+              f.write(txt)
+          PY
             make olddefconfig
           fi
 
@@ -46,11 +69,12 @@ jobs:
           python3 - <<'PY'
           import json, subprocess, sys, urllib.request
           def baixar(url, dest):
-              subprocess.check_call(["curl", "-fL", "--retry", "5", "--retry-delay", "5", "-o", dest, url])
+              subprocess.check_call(["curl", "-fL", "--connect-timeout", "30", "--max-time", "600", "--retry", "5", "--retry-delay", "5", "-o", dest, url])
           ok = False
           for repo in ("unsloth/gemma-3-270m-it-GGUF", "bartowski/google_gemma-3-270m-it-GGUF", "Qwen/Qwen2.5-0.5B-Instruct-GGUF"):
               try:
-                  info = json.load(urllib.request.urlopen("https://huggingface.co/api/models/" + repo))
+                  with urllib.request.urlopen("https://huggingface.co/api/models/" + repo, timeout=30) as resp:
+                      info = json.load(resp)
                   arqs = [f["rfilename"] for f in info["siblings"]
                           if f["rfilename"].lower().endswith(".gguf") and "q4_k_m" in f["rfilename"].lower()]
                   if not arqs:
@@ -78,7 +102,10 @@ jobs:
 
       - name: Compilar (leva de 1 a 2 horas)
         env:
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROK_BOT_WEBHOOK_URL: ${{ secrets.GROK_BOT_WEBHOOK_URL }}
+          GROK_BOT_WEBHOOK_SECRET: ${{ secrets.GROK_BOT_WEBHOOK_SECRET }}
           WIFI_SSID: ${{ secrets.WIFI_SSID }}
           WIFI_PSK: ${{ secrets.WIFI_PSK }}
           BT_MAC: ${{ secrets.BT_MAC }}

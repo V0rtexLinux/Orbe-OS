@@ -1,0 +1,38 @@
+#!/bin/sh
+# Aplica parâmetros de kernel de /etc/sysctl.conf no boot (BusyBox init)
+CONF=/etc/sysctl.conf
+
+apply_sysctl() {
+  if [ ! -r "$CONF" ]; then
+    echo "sysctl: $CONF ausente"
+    return 0
+  fi
+  if ! command -v sysctl >/dev/null 2>&1; then
+    echo "sysctl: binário ausente"
+    return 0
+  fi
+  printf "Applying sysctl settings: "
+  if sysctl -p "$CONF" >/dev/null 2>&1; then
+    echo OK
+  else
+    echo FAIL
+    return 1
+  fi
+}
+
+case "$1" in
+  start|restart|reload)
+    apply_sysctl || exit 1 ;;
+  stop)
+    echo "sysctl: nada a parar" ;;
+  status)
+    if [ -r "$CONF" ] && command -v sysctl >/dev/null 2>&1; then
+      echo "sysctl: configurado ($CONF)"
+      exit 0
+    fi
+    echo "sysctl: indisponível"
+    exit 3 ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|reload|status}"
+    exit 1 ;;
+esac

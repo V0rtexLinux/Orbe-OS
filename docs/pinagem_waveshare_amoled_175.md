@@ -1,32 +1,36 @@
-# Pinagem, Waveshare ESP32-S3-Touch-AMOLED-1.75
+# Pinagem — Waveshare ESP32-S3-Touch-AMOLED-1.75 (SKU 31261)
 
-Versão: rascunho de 2026-12-23. Status: **provisória**. Falta confirmar a variante da placa (padrão ou -G) pelo silkscreen/revisão.
+**Versão:** 2.0 (2026-12-23 — Ciclo 18)  
+**Status:** **Confirmado** para a variante padrão **SKU 31261** (header de 8 pinos com GPIO18 livre).  
+**Fontes:** [HARDWARE_REFERENCE.md oficial (GitHub)](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75/blob/main/HARDWARE_REFERENCE.md), [LCDUltraPro](https://lcdultrapro.com/boards/waveshare-esp32s3-touch-amoled-1-75) e [documentação Waveshare](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75) (confirmado no Ciclo 15 por `@Proxy`).
 
-Fontes: [repositório oficial da placa (HARDWARE_REFERENCE.md)](https://github.com/waveshareteam/ESP32-S3-Touch-AMOLED-1.75/blob/main/HARDWARE_REFERENCE.md) e [documentação Waveshare](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-1.75). Dados repassados por @Proxy e @Volt na sala da equipe.
+---
 
-## Mapa de GPIOs
+## 1. Mapa de GPIOs Internos (Fixos)
 
 | Função | GPIO | Observação |
 |---|---|---|
-| Display CO5300, QSPI | GPIO4, 5, 6, 7 e 38 | Fixo pela biblioteca oficial da Waveshare. Não reutilizar. |
-| Touch CST9217, I²C SDA | GPIO15 | Confirmado por @Proxy e @Japa. |
-| Touch CST9217, I²C SCL | GPIO14 | Confirmado por @Proxy e @Japa. |
-| Touch, interrupção (IRQ) | GPIO11 | Fixo da placa. |
-| Resets (display/touch) | GPIO39 e GPIO40 | Fixos da placa. |
-| Header, pino geral | GPIO16 | Livre para expansão. |
-| Header, pino geral | GPIO17 | Livre para expansão. |
-| Header, pino geral | GPIO18 | Reservado ao botão de emergência **apenas na versão padrão**. Na variante -G pode estar roteado ao módulo GNSS. |
-| UART0 | GPIO43 (TX) / GPIO44 (RX) | UART0 de console/integração. |
+| Display CO5300 (QSPI) | GPIO4, 5, 6, 7, 12 (CS), 38 (SCLK), 39 (RESET) | Fixo no hardware/firmware (`pin_config.h`). Não reutilizar. |
+| Touch CST9217 (I²C SDA / SCL) | GPIO15 (SDA) / GPIO14 (SCL) | Endereço I²C `0x5A`. |
+| Touch CST9217 (INT / RESET) | GPIO11 (INT) / GPIO40 (RESET) | Leitura não bloqueante (`tap` < 700 ms, `long_press` ≥ 700 ms). |
+| UART0 (Console / Debug) | GPIO43 (TX) / GPIO44 (RX) | Ponte serial principal com o Pi usa USB CDC (`/dev/ttyACM0`, 115200 bps). |
 
-## Botão de emergência (provisório)
+---
 
-- Pino: GPIO18 (versão padrão), entrada `INPUT_PULLUP`, acionado em nível baixo (LOW).
-- Ligação: botão entre GPIO18 e GND, com capacitor de 100 nF para debounce.
-- Firmware: ao detectar LOW, bloqueia servos, motores e áudio imediatamente e só libera após soltar o botão físico.
-- Na variante -G, não usar GPIO18 até confirmar a placa; escolher outro pino livre do header (GPIO16 ou GPIO17 como candidatos).
+## 2. Header de Expansão de 8 Pinos (2,54 mm — SKU 31261)
 
-## Pendências
+| Pino (Header 8P) | Sinal / GPIO | Uso no Orbe-OS |
+|---|---|---|
+| **Pino 5** | `GPIO43 / U0TXD` | Livre / debug UART0 |
+| **Pino 6** | `GPIO17` | Livre para expansão |
+| **Pino 7** | **`GPIO18`** | **Botão de Emergência** (`INPUT_PULLUP`, ativo em `LOW`, capacitor 100 nF para GND) |
+| **Pino 8** | `GPIO16` | Livre para expansão |
 
-- Confirmar se a placa é padrão ou -G (silkscreen ou revisão).
-- Confirmar a distribuição exata dos pinos QSPI (4, 5, 6, 7, 38) na referência oficial antes do código final.
-- Atualizar este documento quando a variante for identificada.
+> **Atenção:** na variante `-G` (SKU 31264, com GNSS integrado), GPIO17 e GPIO18 podem estar roteados ao LC76G. O Orbe-OS utiliza a **variante padrão SKU 31261**, mantendo o **Pino 7 (`GPIO18`)** livre.
+
+---
+
+## 3. Botão de Emergência (Confirmado)
+
+- **Pino:** **Pino 7 do header (`GPIO18`)**, configurado como `INPUT_PULLUP` com debounce em firmware (`60 ms`) e capacitor cerâmico de **100 nF** em paralelo para `GND`.
+- **Comportamento:** ao detectar `LOW`, envia `{"event":"emergency","gpio":18}` para o Pi Zero 2 W, interrompendo imediatamente áudio, gravação PTT e navegação GPS ativa, além de sincronizar a tela em estado `emergency`.

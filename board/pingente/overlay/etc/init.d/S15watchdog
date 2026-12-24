@@ -1,0 +1,68 @@
+#!/bin/sh
+# Alimenta /dev/watchdog via BusyBox watchdog para autorrecuperação headless
+PIDFILE=/var/run/watchdog.pid
+DEV=/dev/watchdog
+
+is_running() {
+  [ -f "$PIDFILE" ] || return 1
+  PID="$(cat "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+  case "$PID" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$PID" 2>/dev/null || return 1
+  if [ -r "/proc/$PID/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$PID/cmdline" 2>/dev/null | grep -Fq "watchdog" || return 1
+  fi
+  return 0
+}
+
+case "$1" in
+  start)
+    if [ ! -c "$DEV" ]; then
+      echo "watchdog: $DEV ausente"
+      exit 0
+    fi
+    WD_BIN="$(command -v watchdog 2>/dev/null || true)"
+    if [ -z "$WD_BIN" ] || [ ! -x "$WD_BIN" ]; then
+      echo "watchdog: binário ausente"
+      exit 0
+    fi
+    if is_running; then
+      echo "watchdog: já em execução (PID $(cat "$PIDFILE" 2>/dev/null))"
+      exit 0
+    fi
+    mkdir -p /var/run
+    rm -f "$PIDFILE"
+    printf "Starting hardware watchdog: "
+    if start-stop-daemon -S -b -m -p "$PIDFILE" -x "$WD_BIN" -- -F -t 5 -T 15 "$DEV"; then
+      PID="$(cat "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+      case "$PID" in
+        ''|*[!0-9]*) ;;
+        *) [ -w "/proc/$PID/oom_score_adj" ] && echo -1000 > "/proc/$PID/oom_score_adj" 2>/dev/null || true ;;
+      esac
+      echo OK
+    else
+      rm -f "$PIDFILE"
+      echo FAIL
+      exit 1
+    fi ;;
+  stop)
+    printf "Stopping hardware watchdog: "
+    if is_running; then
+      start-stop-daemon -K -q -p "$PIDFILE" -s TERM --retry=TERM/5 2>/dev/null || true
+    fi
+    rm -f "$PIDFILE"
+    echo OK ;;
+  status)
+    if is_running; then
+      echo "watchdog: running (PID $(cat "$PIDFILE" 2>/dev/null))"
+      exit 0
+    fi
+    echo "watchdog: stopped"
+    exit 3 ;;
+  restart)
+    "$0" stop
+    sleep 1
+    "$0" start ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status}"
+    exit 1 ;;
+esac

@@ -2,15 +2,76 @@
 # Servidor do modelo local (API compatível com OpenAI em 127.0.0.1:8080).
 # Sobe antes do app (S60pingente); leva alguns segundos para carregar.
 MODEL=/opt/pingente/models/llm.gguf
+CFG=/opt/pingente/config.json
+PIDFILE=/var/run/llama.pid
+
+get_mode() {
+  [ -s "$CFG" ] || { echo "auto"; return 0; }
+  python3 - "$CFG" <<'PY' 2>/dev/null || echo "auto"
+import json, sys
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as f:
+        d = json.load(f)
+    val = d.get("modo") if isinstance(d, dict) else None
+    print(val.strip().lower() if isinstance(val, str) and val.strip() else "auto")
+except Exception:
+    print("auto")
+PY
+}
+
+is_running() {
+  [ -f "$PIDFILE" ] || return 1
+  PID="$(cat "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+  case "$PID" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$PID" 2>/dev/null || return 1
+  if [ -r "/proc/$PID/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$PID/cmdline" 2>/dev/null | grep -Fq "llama-server" || return 1
+  fi
+  return 0
+}
+
 case "$1" in
   start)
+    MODE="$(get_mode)"
+    if [ "$MODE" = "online" ]; then
+      echo "llama: modo online, pulando llama-server para economizar RAM"
+      exit 0
+    fi
+    [ -x /usr/bin/llama-server ] || { echo "llama: binário ausente"; exit 0; }
     [ -f "$MODEL" ] || { echo "llama: sem modelo em $MODEL"; exit 0; }
+    if is_running; then
+      echo "llama: já em execução (PID $(cat "$PIDFILE" 2>/dev/null))"
+      exit 0
+    fi
+    rm -f "$PIDFILE"
     printf "Starting llama-server: "
-    start-stop-daemon -S -b -m -p /var/run/llama.pid -x /usr/bin/llama-server -- \
+    if start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/bin/nice -- -n 10 /usr/bin/llama-server \
       -m "$MODEL" --host 127.0.0.1 --port 8080 -c 1024 -t 3 -np 1 \
-      --no-warmup --batch-size 128 --ubatch-size 128 && echo OK || echo FAIL ;;
+      --no-warmup --batch-size 128 --ubatch-size 128; then
+      PID="$(cat "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+      case "$PID" in
+        ''|*[!0-9]*) ;;
+        *) [ -w "/proc/$PID/oom_score_adj" ] && echo 500 > "/proc/$PID/oom_score_adj" 2>/dev/null || true ;;
+      esac
+      echo OK
+    else
+      rm -f "$PIDFILE"
+      echo FAIL
+      exit 1
+    fi ;;
   stop)
-    start-stop-daemon -K -q -p /var/run/llama.pid; echo "llama stopped" ;;
+    if is_running; then
+      start-stop-daemon -K -q -p "$PIDFILE" --retry=TERM/5/KILL/2 2>/dev/null || true
+    fi
+    rm -f "$PIDFILE"
+    echo "llama stopped" ;;
+  status)
+    if is_running; then
+      echo "llama running (PID $(cat "$PIDFILE" 2>/dev/null))"
+      exit 0
+    fi
+    echo "llama stopped"
+    exit 3 ;;
   restart) "$0" stop; "$0" start ;;
-  *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+  *) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
 esac

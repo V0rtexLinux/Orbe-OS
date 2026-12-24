@@ -1,17 +1,76 @@
 #!/bin/sh
 # Wi-Fi em segundo plano: o boot NAO espera pela rede (o pingente funciona offline).
+INIT_PID=/var/run/wifi-init.pid
+WPA_PID=/var/run/wpa_supplicant.pid
+DHCP_PID=/var/run/udhcpc.wlan0.pid
+WPA_SOCK=/var/run/wpa_supplicant/wlan0
+
+is_running() {
+  [ -f "$1" ] || return 1
+  PID="$(cat "$1" 2>/dev/null | tr -d '[:space:]')"
+  case "$PID" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$PID" 2>/dev/null || return 1
+  if [ -n "$2" ] && [ -r "/proc/$PID/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$PID/cmdline" 2>/dev/null | grep -Fq "$2" || return 1
+  fi
+  return 0
+}
+
+stop_pidfile() {
+  if is_running "$1" "$2"; then
+    PID="$(cat "$1" 2>/dev/null | tr -d '[:space:]')"
+    kill "$PID" 2>/dev/null || true
+    for _ in 1 2 3 4 5; do
+      kill -0 "$PID" 2>/dev/null || break
+      sleep 1
+    done
+    if is_running "$1" "$2"; then
+      kill -9 "$PID" 2>/dev/null || true
+    fi
+  fi
+  rm -f "$1"
+}
+
 case "$1" in
   start)
+    if is_running "$INIT_PID" "S45wifi"; then
+      echo "wifi: inicialização já em andamento"
+      exit 0
+    fi
+    if is_running "$WPA_PID" "wpa_supplicant" && is_running "$DHCP_PID" "udhcpc"; then
+      echo "wifi: já em execução"
+      exit 0
+    fi
+    mkdir -p /var/run 2>/dev/null || true
     printf "Starting wifi (background): "
-    ( for i in $(seq 1 40); do [ -d /sys/class/net/wlan0 ] && break; sleep 1; done
+    ( MY_PID="$(sh -c 'echo $PPID')"
+      trap '[ "$(cat "$INIT_PID" 2>/dev/null | tr -d "[:space:]")" = "$MY_PID" ] && rm -f "$INIT_PID"' EXIT INT TERM
+      for i in $(seq 1 40); do [ -d /sys/class/net/wlan0 ] && break; sleep 1; done
       [ -d /sys/class/net/wlan0 ] || exit 0
       ip link set wlan0 up
-      wpa_supplicant -B -i wlan0 -D nl80211 -c /etc/wpa_supplicant.conf -P /var/run/wpa_supplicant.pid
-      udhcpc -i wlan0 -b -t 5 -T 3 -A 15 -p /var/run/udhcpc.wlan0.pid >/dev/null 2>&1 ) &
+      iw dev wlan0 set power_save off 2>/dev/null || true
+      if [ -r /etc/wpa_supplicant.conf ] && command -v wpa_supplicant >/dev/null 2>&1 && ! is_running "$WPA_PID" "wpa_supplicant"; then
+        rm -f "$WPA_PID" "$WPA_SOCK"
+        wpa_supplicant -B -i wlan0 -D nl80211 -c /etc/wpa_supplicant.conf -P "$WPA_PID"
+      fi
+      if command -v udhcpc >/dev/null 2>&1 && ! is_running "$DHCP_PID" "udhcpc"; then
+        rm -f "$DHCP_PID"
+        udhcpc -i wlan0 -b -t 5 -T 3 -A 15 -p "$DHCP_PID" >/dev/null 2>&1
+      fi ) &
+    echo "$!" > "$INIT_PID" 2>/dev/null || true
     echo OK ;;
   stop)
-    kill "$(cat /var/run/wpa_supplicant.pid 2>/dev/null)" 2>/dev/null
-    kill "$(cat /var/run/udhcpc.wlan0.pid 2>/dev/null)" 2>/dev/null ;;
+    stop_pidfile "$INIT_PID" "S45wifi"
+    stop_pidfile "$WPA_PID" "wpa_supplicant"
+    stop_pidfile "$DHCP_PID" "udhcpc"
+    rm -f /var/run/wpa_supplicant.pid /var/run/udhcpc.wlan0.pid "$INIT_PID" "$WPA_SOCK" ;;
+  status)
+    if is_running "$WPA_PID" "wpa_supplicant" && is_running "$DHCP_PID" "udhcpc"; then
+      echo "wifi running"
+      exit 0
+    fi
+    echo "wifi stopped"
+    exit 3 ;;
   restart) "$0" stop; "$0" start ;;
-  *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+  *) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
 esac

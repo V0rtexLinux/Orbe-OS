@@ -2,19 +2,68 @@
 # PulseAudio em modo sistema (substitui o script do Buildroot).
 # Importante: NÃO usamos --disallow-module-loading, senão o módulo
 # Bluetooth (module-bluez5-discover) não carrega quando o fone conecta.
+PIDFILE=/var/run/pulse/pid
+
+is_running() {
+  [ -f "$PIDFILE" ] || return 1
+  PID="$(cat "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+  case "$PID" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$PID" 2>/dev/null || return 1
+  if [ -r "/proc/$PID/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$PID/cmdline" 2>/dev/null | grep -Fq "pulseaudio" || return 1
+  fi
+  return 0
+}
+
 case "$1" in
   start)
+    if [ ! -x /usr/bin/pulseaudio ]; then
+      echo "pulseaudio: binário ausente"
+      exit 0
+    fi
+    if is_running; then
+      echo "pulseaudio: já em execução (PID $(cat "$PIDFILE" 2>/dev/null))"
+      exit 0
+    fi
+    rm -f "$PIDFILE"
     printf "Starting pulseaudio (system): "
     mkdir -p /var/run/pulse
     chown pulse:pulse /var/run/pulse 2>/dev/null || true
     /usr/bin/pulseaudio --system --daemonize --disallow-exit \
-      --exit-idle-time=-1 --use-pid-file --disable-shm && echo OK || echo FAIL
+      --exit-idle-time=-1 --use-pid-file --disable-shm || { rm -f "$PIDFILE"; echo FAIL; exit 1; }
+    PID="$(cat "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+    case "$PID" in
+      ''|*[!0-9]*) ;;
+      *) [ -w "/proc/$PID/oom_score_adj" ] && echo -200 > "/proc/$PID/oom_score_adj" 2>/dev/null || true ;;
+    esac
+    echo OK
     ;;
   stop)
     printf "Stopping pulseaudio: "
-    PULSE_RUNTIME_PATH=/var/run/pulse /usr/bin/pulseaudio --kill 2>/dev/null
+    if [ -x /usr/bin/pulseaudio ]; then
+      PULSE_RUNTIME_PATH=/var/run/pulse /usr/bin/pulseaudio --kill 2>/dev/null || true
+    fi
+    if is_running; then
+      PID="$(cat "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+      for _ in 1 2 3 4 5; do
+        kill -0 "$PID" 2>/dev/null || break
+        sleep 1
+      done
+      if is_running; then
+        kill -9 "$PID" 2>/dev/null || true
+      fi
+    fi
+    rm -f "$PIDFILE"
     echo OK
     ;;
-  restart) "$0" stop; "$0" start ;;
-  *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+  status)
+    if is_running; then
+      echo "pulseaudio: running (PID $(cat "$PIDFILE" 2>/dev/null))"
+      exit 0
+    fi
+    echo "pulseaudio: stopped"
+    exit 3
+    ;;
+  restart) "$0" stop; sleep 1; "$0" start ;;
+  *) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
 esac

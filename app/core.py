@@ -1,13 +1,18 @@
+import threading
 """Núcleo do Pingente IA: config, áudio, voz (TTS), STT, LLM com ferramentas, GPS."""
 import asyncio, unicodedata, datetime, importlib.util, glob, json, math, os, queue, re, shutil, signal, socket, struct, subprocess, tempfile, threading, time, wave
+from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import requests
 from screen_serial import ScreenSerial
 
 CFG_PATH = os.environ.get("PINGENTE_CONFIG", "/opt/pingente/config.json")
 DEFAULT = {
     "stt": {"base_url": "https://api.groq.com/openai/v1", "api_key": "", "model": "whisper-large-v3-turbo", "language": "pt"},
-    "llm": {"base_url": "https://api.groq.com/openai/v1", "api_key": "", "model": "llama-3.3-70b-versatile"},
-    "vision": {"base_url": "https://api.groq.com/openai/v1", "api_key": "", "model": "meta-llama/llama-4-scout-17b-16e-instruct"},
+    "llm": {"base_url": "https://api.x.ai/v1", "api_key": "", "model": "grok-3-mini"},
+    "vision": {"base_url": "https://api.x.ai/v1", "api_key": "", "model": "grok-2-vision-1212"},
+    "grok_bot": {"webhook_url": "", "webhook_secret": "", "timeout": 15},
+    "screen": {"devices": ["/dev/ttyACM0", "/dev/ttyUSB0"], "timeout": 2.0},
     "tts_voice": "pt-BR-FranciscaNeural", "button_gpio": 17, "led_gpio": 27, "bt_mac": "", "gps": True,
     "home": {"lat": -15.7939, "lon": -47.8828, "cidade": "Brasília"},
     "places": {},
@@ -34,14 +39,33 @@ DEFAULT = {
 def load_cfg():
     cfg = json.loads(json.dumps(DEFAULT))
     if os.path.exists(CFG_PATH):
-        for k, v in json.load(open(CFG_PATH)).items():
-            if isinstance(v, dict) and isinstance(cfg.get(k), dict):
-                cfg[k].update(v)
-            else:
-                cfg[k] = v
+        raw_cfg = None
+        try:
+            with open(CFG_PATH, "r", encoding="utf-8") as f:
+                raw_cfg = json.load(f)
+        except (OSError, ValueError) as e:
+            print(f"aviso: config.json inválido ou ilegível ({e}); usando padrão")
+        if isinstance(raw_cfg, dict):
+            for k, v in raw_cfg.items():
+                if isinstance(cfg.get(k), dict):
+                    if isinstance(v, dict):
+                        cfg[k].update(v)
+                else:
+                    cfg[k] = v
+        elif raw_cfg is not None:
+            print("aviso: config.json não é um objeto JSON; usando padrão")
     for sec in ("stt", "llm", "vision"):
         if not cfg[sec].get("api_key"):
-            cfg[sec]["api_key"] = os.environ.get("GROQ_API_KEY", "")
+            base = (cfg[sec].get("base_url") or "").lower()
+            if "api.x.ai" in base:
+                cfg[sec]["api_key"] = os.environ.get("XAI_API_KEY", "")
+            else:
+                cfg[sec]["api_key"] = os.environ.get("GROQ_API_KEY", "")
+    gb = cfg.setdefault("grok_bot", {})
+    if not gb.get("webhook_url"):
+        gb["webhook_url"] = os.environ.get("GROK_BOT_WEBHOOK_URL", "")
+    if not gb.get("webhook_secret"):
+        gb["webhook_secret"] = os.environ.get("GROK_BOT_WEBHOOK_SECRET", "")
     return cfg
 
 
@@ -91,12 +115,31 @@ def split_sentences(t):
     return [p for p in out if p.strip()]
 
 
-def _drain(q):
+def _drain(q, on_item=None):
     try:
         while True:
-            q.get_nowait(); q.task_done()
+            item = q.get_nowait()
+            if on_item:
+                on_item(item)
+            q.task_done()
     except queue.Empty:
         pass
+
+
+def _safe_remove(path):
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _mktemp_0600(suffix):
+    fd, path = tempfile.mkstemp(suffix=suffix, dir="/tmp")
+    os.close(fd)
+    os.chmod(path, 0o600)
+    return path
 
 
 def _beep_wav(freq, dur):
@@ -108,6 +151,32 @@ def _beep_wav(freq, dur):
             w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(2 * math.pi * freq * i / 16000)
                                                          * min(1, i / 200, (n - i) / 200))) for i in range(n)))
     return path
+
+
+def _sanitize_positive_float(val, default=1.0):
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(f) or f <= 0:
+        return default
+    return f
+
+
+def _valid_coords(lat, lon):
+    if isinstance(lat, bool) or isinstance(lon, bool):
+        return None
+    try:
+        la, lo = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(la) and math.isfinite(lo)):
+        return None
+    if not (-90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0):
+        return None
+    return la, lo
 
 
 class Voice:
@@ -122,14 +191,22 @@ class Voice:
         self.piper_model = off.get("piper_model", "/opt/pingente/models/piper.onnx")
         self.piper_config = off.get("piper_config", self.piper_model + ".json")
         self.piper_espeak_data = off.get("piper_espeak_data", "/opt/piper/espeak-ng-data")
-        self.piper_length_scale = float(off.get("piper_length_scale", 1.0) or 1.0)
+        self.piper_length_scale = _sanitize_positive_float(off.get("piper_length_scale", 1.0), 1.0)
         self.tq, self.pq = queue.Queue(), queue.Queue()
         self.gen, self.play, self.rec = 0, None, None
         threading.Thread(target=self._synth, daemon=True).start()
         threading.Thread(target=self._player, daemon=True).start()
 
     def beep(self, freq=880, dur=0.1):
-        subprocess.run(["paplay", _beep_wav(freq, dur)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            subprocess.run(
+                ["paplay", _beep_wav(freq, dur)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
 
     def say(self, text, offline=None):
         if offline is None:
@@ -142,21 +219,32 @@ class Voice:
 
     def stop(self):
         self.gen += 1
-        _drain(self.tq); _drain(self.pq)
-        if self.play and self.play.poll() is None:
-            self.play.kill()
+        _drain(self.tq)
+        _drain(self.pq, on_item=lambda item: _safe_remove(item[1]) if isinstance(item, tuple) and len(item) > 1 else None)
+        p = self.play
+        if p and p.poll() is None:
+            try:
+                p.kill()
+            except OSError:
+                pass
 
     def _espeak(self, text):
-        path = tempfile.mktemp(suffix=".wav", dir="/tmp")
-        subprocess.run(["espeak", "-v", self.espeak_voice, "-s", "150", "-w", path, text],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40)
-        return path if os.path.exists(path) else None
+        path = _mktemp_0600(".wav")
+        try:
+            r = subprocess.run(["espeak", "-v", self.espeak_voice, "-s", "150", "-w", path, text],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=40)
+            if r.returncode == 0 and os.path.exists(path) and os.path.getsize(path) > 44:
+                return path
+        except Exception:
+            pass
+        _safe_remove(path)
+        return None
 
     def _piper(self, text):
         """Voz neural offline (Piper): natural, não robótica."""
         if not (os.path.exists(self.piper_exe) and os.path.exists(self.piper_model)):
             return None
-        path = tempfile.mktemp(suffix=".wav", dir="/tmp")
+        path = _mktemp_0600(".wav")
         cmd = [self.piper_exe, "--model", self.piper_model,
                "--output_file", path, "--length_scale", str(self.piper_length_scale)]
         if self.piper_config and os.path.exists(self.piper_config):
@@ -202,14 +290,19 @@ class Voice:
                     path = None
                     if not offline and edge_tts:
                         try:
-                            path = tempfile.mktemp(suffix=".mp3", dir="/tmp")
+                            path = _mktemp_0600(".mp3")
                             asyncio.run(edge_tts.Communicate(text, self.voice).save(path))
                         except Exception as e:
-                            print("TTS online falhou, usando voz local:", e); path = None
-                    if path is None:
+                            print("TTS online falhou, usando voz local:", e)
+                            _safe_remove(path)
+                            path = None
+                    if path is None and gen == self.gen:
                         path = self._local_tts(text)
                     if path:
-                        self.pq.put((gen, path))
+                        if gen == self.gen:
+                            self.pq.put((gen, path))
+                        else:
+                            _safe_remove(path)
             except Exception as e:
                 print("erro TTS:", e)
             finally:
@@ -223,57 +316,130 @@ class Voice:
                     if path.endswith(".wav"):
                         self.play = _run(["paplay", path]); self.play.wait()
                     else:
-                        self._play_mp3(path)
+                        self._play_mp3(path, gen)
             finally:
                 try: os.remove(path)
                 except OSError: pass
                 self.pq.task_done()
 
-    def _play_mp3(self, path):
+    def _play_mp3(self, path, gen=None):
         if shutil.which("mpg123") and shutil.which("paplay"):      # Buildroot: mpg123 -> wav -> paplay
             wav = path[:-4] + ".wav"
-            if subprocess.run(["mpg123", "-q", "-w", wav, path], stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL).returncode == 0:
-                self.play = _run(["paplay", wav]); self.play.wait()
-            try: os.remove(wav)
-            except OSError: pass
+            try:
+                if subprocess.run(["mpg123", "-q", "-w", wav, path], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=60).returncode == 0:
+                    if gen is None or gen == self.gen:
+                        self.play = _run(["paplay", wav]); self.play.wait()
+            finally:
+                _safe_remove(wav)
         else:
-            self.play = _run(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path]); self.play.wait()
+            if gen is None or gen == self.gen:
+                self.play = _run(["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", path]); self.play.wait()
 
     def rec_start(self, path):
         self.rec = _run(["parecord", "--format=s16le", "--rate=16000", "--channels=1", "--file-format=wav", path])
 
     def rec_stop(self):
-        if self.rec:
-            self.rec.send_signal(signal.SIGINT)
-            try: self.rec.wait(timeout=3)
-            except subprocess.TimeoutExpired: self.rec.kill()
+        p = self.rec
+        if not p:
+            return
+        try:
+            if p.poll() is None:
+                try:
+                    p.send_signal(signal.SIGINT)
+                except OSError:
+                    pass
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+                try:
+                    p.wait(timeout=2)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            except OSError:
+                pass
+        finally:
             self.rec = None
 
 
 # ---------------- STT / LLM ----------------
+_API_CTRL_RE = re.compile(r"[\x00-\x1f\x7f\s]")
+_TZ_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def _auth(c):
     return {"Authorization": "Bearer " + c["api_key"]}
 
 
+def _validate_api_base_url(url):
+    if not isinstance(url, str):
+        raise ValueError("invalid_base_url")
+    if _TZ_CTRL_RE.search(url):
+        raise ValueError("invalid_base_url")
+    u = url.strip()
+    if not u or _API_CTRL_RE.search(u):
+        raise ValueError("invalid_base_url")
+    parsed = urlparse(u)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("invalid_base_url")
+    return u.rstrip("/")
+
+
+def _now_for_cfg(cfg):
+    raw_tz = cfg.get("timezone") if isinstance(cfg, dict) else None
+    if isinstance(raw_tz, str) and not _TZ_CTRL_RE.search(raw_tz):
+        tz = raw_tz.strip()
+        if tz and ".." not in tz and len(tz) <= 64:
+            try:
+                return datetime.datetime.now(ZoneInfo(tz))
+            except (ZoneInfoNotFoundError, KeyError, ValueError):
+                pass
+    return datetime.datetime.now()
+
+
 def transcribe(cfg, path):
     c = cfg["stt"]
+    base_url = _validate_api_base_url(c.get("base_url"))
     with open(path, "rb") as f:
-        r = requests.post(c["base_url"].rstrip("/") + "/audio/transcriptions", headers=_auth(c),
-                          files={"file": ("a.wav", f, "audio/wav")},
-                          data={"model": c["model"], "language": c.get("language", "pt")}, timeout=30)
-    r.raise_for_status()
-    return r.json().get("text", "").strip()
+        with requests.post(base_url + "/audio/transcriptions", headers=_auth(c),
+                           files={"file": ("a.wav", f, "audio/wav")},
+                           data={"model": c["model"], "language": c.get("language", "pt")},
+                           timeout=30, allow_redirects=False) as r:
+            sc = getattr(r, "status_code", 200)
+            if isinstance(sc, int) and 300 <= sc < 400:
+                raise ValueError("unexpected_redirect")
+            r.raise_for_status()
+            data = r.json()
+    text = data.get("text") if isinstance(data, dict) else None
+    if not isinstance(text, str):
+        raise ValueError("invalid_stt_response")
+    return text.strip()
 
 
 def llm_chat(cfg, messages, tools=None):
     c = cfg["llm"]
+    base_url = _validate_api_base_url(c.get("base_url"))
     body = {"model": c["model"], "messages": messages, "temperature": 0.4, "max_tokens": 350}
     if tools:
         body["tools"], body["tool_choice"] = tools, "auto"
-    r = requests.post(c["base_url"].rstrip("/") + "/chat/completions", headers=_auth(c), json=body, timeout=40)
-    r.raise_for_status()
-    return r.json()["choices"][0]["message"]
+    with requests.post(base_url + "/chat/completions", headers=_auth(c), json=body,
+                       timeout=40, allow_redirects=False) as r:
+        sc = getattr(r, "status_code", 200)
+        if isinstance(sc, int) and 300 <= sc < 400:
+            raise ValueError("unexpected_redirect")
+        r.raise_for_status()
+        data = r.json()
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("invalid_llm_response")
+    msg = choices[0].get("message")
+    if not isinstance(msg, dict):
+        raise ValueError("invalid_llm_response")
+    return msg
 
 
 DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
@@ -282,9 +448,19 @@ DIAS = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-
 class Agent:
     def __init__(self, cfg, tools, funcs, state):
         self.cfg, self.tools, self.funcs, self.state, self.history = cfg, tools, funcs, state, []
+        self.ctx = None
+
+    def _memory_summary(self):
+        mem = getattr(self.ctx, "memory", None)
+        if not mem or not hasattr(mem, "summary"):
+            return ""
+        try:
+            return (mem.summary() or "").strip()[:400]
+        except Exception:
+            return ""
 
     def system(self):
-        n = datetime.datetime.now()
+        n = _now_for_cfg(self.cfg)
         s = ("Você é o Pingente, um assistente de voz vestível. Responda em português do Brasil, em no máximo 2 frases curtas, "
              "sem markdown, listas ou emojis, porque a resposta será falada em voz alta. "
              "Use as ferramentas quando precisar de dados reais (clima, hora, rota, notícias, câmera, lembretes, contas). "
@@ -294,27 +470,50 @@ class Agent:
                   "Pode usar até 5 frases. Matéria: " + (self.state.get("materia") or "geral") + ".")
         if self.state.get("traducao"):
             s += f" MODO TRADUTOR: traduza tudo o que o usuário disser para {self.state['traducao']} e responda só com a tradução."
+        mem_sum = self._memory_summary()
+        if mem_sum:
+            s += " " + mem_sum
         return s
 
     def ask(self, text):
-        self.history = (self.history + [{"role": "user", "content": text}])[-12:]
-        msgs = [{"role": "system", "content": self.system()}] + self.history
+        base = (self.history + [{"role": "user", "content": text}])[-12:]
+        msgs = [{"role": "system", "content": self.system()}] + base
         for _ in range(5):
             m = llm_chat(self.cfg, msgs, self.tools)
             calls = m.get("tool_calls")
-            if not calls:
+            if not isinstance(calls, list) or not calls:
                 reply = (m.get("content") or "").strip()
-                self.history.append({"role": "assistant", "content": reply})
+                self.history = (base + [{"role": "assistant", "content": reply}])[-12:]
                 return reply
             msgs.append({"role": "assistant", "content": m.get("content"), "tool_calls": calls})
             for c in calls:
+                if not isinstance(c, dict):
+                    continue
+                call_id = c.get("id")
+                if not isinstance(call_id, str) or not call_id.strip():
+                    continue
+                fn = c.get("function")
+                fn_name = fn.get("name") if isinstance(fn, dict) else None
+                if not isinstance(fn_name, str) or not fn_name.strip():
+                    msgs.append({"role": "tool", "tool_call_id": call_id, "content": "erro: ferramenta inválida"})
+                    continue
                 try:
-                    args = json.loads(c["function"].get("arguments") or "{}")
-                    res = str(self.funcs[c["function"]["name"]](**args))
+                    raw_args = fn.get("arguments")
+                    if raw_args is None or raw_args == "":
+                        args = {}
+                    elif isinstance(raw_args, dict):
+                        args = raw_args
+                    elif isinstance(raw_args, str):
+                        args = json.loads(raw_args)
+                    else:
+                        raise TypeError("arguments inválido")
+                    if not isinstance(args, dict):
+                        raise TypeError("arguments deve ser objeto JSON")
+                    res = str(self.funcs[fn_name](**args))
                 except Exception as e:
                     res = f"erro: {e}"
-                print("  ferramenta:", c["function"]["name"], "->", res[:120])
-                msgs.append({"role": "tool", "tool_call_id": c["id"], "content": res[:1500]})
+                print("  ferramenta:", fn_name, "->", res[:120])
+                msgs.append({"role": "tool", "tool_call_id": call_id, "content": res[:1500]})
         return "Não consegui concluir isso."
 
     def ask_offline(self, text):
@@ -326,6 +525,9 @@ class Agent:
                   "em no máximo 2 frases curtas, sem listas nem emojis.")
         if self.state.get("modo") == "estudo":
             sysmsg += " Explique de forma simples, passo a passo."
+        mem_sum = self._memory_summary()
+        if mem_sum:
+            sysmsg += " " + mem_sum
         self.history = (self.history + [{"role": "user", "content": text}])[-6:]
         try:
             reply = llm_local(self.cfg, [{"role": "system", "content": sysmsg}] + self.history)
@@ -359,37 +561,61 @@ def load_modules(ctx, folder):
 
 
 # ---------------- Localização ----------------
+GPSD_MAX_BUF_BYTES = 65536
+
+
 def get_location(cfg):
     if cfg.get("gps"):
         try:
-            s = socket.create_connection(("127.0.0.1", 2947), timeout=2); s.settimeout(3)
-            s.sendall(b'?WATCH={"enable":true,"json":true}\n')
-            buf, t0 = b"", time.time()
-            while time.time() - t0 < 4:
-                buf += s.recv(4096)
-                for line in buf.split(b"\n"):
-                    try: d = json.loads(line)
-                    except ValueError: continue
-                    if d.get("class") == "TPV" and "lat" in d:
-                        s.close()
-                        return {"lat": d["lat"], "lon": d["lon"], "fonte": "gps"}
-            s.close()
+            with socket.create_connection(("127.0.0.1", 2947), timeout=2) as s:
+                s.settimeout(3)
+                s.sendall(b'?WATCH={"enable":true,"json":true}\n')
+                buf, t0 = b"", time.monotonic()
+                while time.monotonic() - t0 < 4:
+                    chunk = s.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    if len(buf) > GPSD_MAX_BUF_BYTES:
+                        buf = buf[-GPSD_MAX_BUF_BYTES:]
+                    lines = buf.split(b"\n")
+                    buf = lines.pop()
+                    for line in lines:
+                        if not line.strip():
+                            continue
+                        try:
+                            d = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(d, dict) and d.get("class") == "TPV" and "lat" in d and "lon" in d:
+                            coords = _valid_coords(d.get("lat"), d.get("lon"))
+                            if coords is not None:
+                                return {"lat": coords[0], "lon": coords[1], "fonte": "gps"}
         except Exception:
             pass
     if online():
         try:
-            d = requests.get("http://ip-api.com/json/?fields=status,lat,lon", timeout=4).json()
-            if d.get("status") == "success":
-                return {"lat": d["lat"], "lon": d["lon"], "fonte": "ip"}
+            with requests.get("http://ip-api.com/json/?fields=status,lat,lon", timeout=4) as r:
+                r.raise_for_status()
+                d = r.json()
+            if isinstance(d, dict) and d.get("status") == "success":
+                coords = _valid_coords(d.get("lat"), d.get("lon"))
+                if coords is not None:
+                    return {"lat": coords[0], "lon": coords[1], "fonte": "ip"}
         except Exception:
             pass
-    h = cfg["home"]
-    return {"lat": h["lat"], "lon": h["lon"], "fonte": "casa"}
+    h = cfg.get("home") if isinstance(cfg, dict) else None
+    coords = _valid_coords(h.get("lat"), h.get("lon")) if isinstance(h, dict) else None
+    if coords is None:
+        dh = DEFAULT["home"]
+        coords = (float(dh["lat"]), float(dh["lon"]))
+    return {"lat": coords[0], "lon": coords[1], "fonte": "casa"}
 
 
 def haversine(lat1, lon1, lat2, lon2):
     p1, p2 = math.radians(lat1), math.radians(lat2)
     a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    a = min(1.0, max(0.0, a))
     return 6371000 * 2 * math.asin(math.sqrt(a))
 
 
@@ -409,33 +635,47 @@ def compass(graus):
 
 
 # ---------------- Modo offline ----------------
-_net = {"t": 0.0, "ok": False}
+_net = {"t": None, "ok": False}
+_net_lock = threading.Lock()
 
 
 def online(cfg=None):
-    """Tem internet de verdade? (cache de 8 s)"""
-    if time.time() - _net["t"] < 8:
-        return _net["ok"]
+    """Tem internet de verdade? (cache de 8 s com clock monotônico)"""
+    with _net_lock:
+        now = time.monotonic()
+        if _net["t"] is not None and (now - _net["t"]) < 8:
+            return _net["ok"]
     try:
-        socket.create_connection(("1.1.1.1", 443), timeout=2).close(); ok = True
+        with socket.create_connection(("1.1.1.1", 443), timeout=2):
+            ok = True
     except OSError:
         ok = False
-    _net["t"], _net["ok"] = time.time(), ok
+    with _net_lock:
+        _net["t"], _net["ok"] = time.monotonic(), ok
     return ok
 
 
 def want_offline(cfg):
-    m = cfg.get("modo", "auto")
+    raw = cfg.get("modo", "auto") if isinstance(cfg, dict) else "auto"
+    m = raw.strip().lower() if isinstance(raw, str) and raw.strip() else "auto"
     return True if m == "offline" else False if m == "online" else not online(cfg)
 
 
 def transcribe_local(cfg, path):
-    o = cfg["offline"]
-    exe = o.get("whisper_exe", "whisper-cli")
-    modelo = o.get("whisper_model", "/opt/pingente/models/whisper.bin")
+    o = cfg.get("offline") if isinstance(cfg, dict) else None
+    if not isinstance(o, dict):
+        raise ValueError("invalid_offline_config")
+    raw_exe = o.get("whisper_exe", "whisper-cli")
+    exe = raw_exe.strip() if isinstance(raw_exe, str) and raw_exe.strip() else "whisper-cli"
+    raw_mod = o.get("whisper_model", "/opt/pingente/models/whisper.bin")
+    if not isinstance(raw_mod, str) or not raw_mod.strip():
+        raise ValueError("invalid_whisper_model")
+    modelo = raw_mod.strip()
     if not os.path.exists(modelo):
         raise RuntimeError("modelo do Whisper não encontrado em " + modelo)
-    idioma = (cfg.get("stt") or {}).get("language", "pt")
+    stt_cfg = cfg.get("stt")
+    raw_lang = stt_cfg.get("language", "pt") if isinstance(stt_cfg, dict) else "pt"
+    idioma = raw_lang.strip() if isinstance(raw_lang, str) and raw_lang.strip() else "pt"
     r = subprocess.run([exe, "-m", modelo, "-l", idioma, "-nt", "-np", "-t", "4", "-f", path],
                        capture_output=True, text=True, timeout=180)
     if r.returncode != 0:
@@ -443,12 +683,36 @@ def transcribe_local(cfg, path):
     return re.sub(r"[\[(].*?[\])]", "", r.stdout).strip()
 
 
+def _sanitize_max_tokens(val, default=120):
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return default
+    return n if 1 <= n <= 2048 else default
+
+
 def llm_local(cfg, messages):
-    o = cfg["offline"]
-    r = requests.post(o["llm_url"].rstrip("/") + "/chat/completions", timeout=180,
-                      json={"model": "local", "messages": messages, "temperature": 0.5, "max_tokens": o.get("max_tokens", 120)})
-    r.raise_for_status()
-    return r.json()["choices"][0]["message"]["content"].strip()
+    o = cfg.get("offline") if isinstance(cfg, dict) else None
+    if not isinstance(o, dict):
+        raise ValueError("invalid_offline_config")
+    raw_url = o.get("llm_url")
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise ValueError("invalid_local_llm_url")
+    max_tokens = _sanitize_max_tokens(o.get("max_tokens", 120), 120)
+    with requests.post(raw_url.strip().rstrip("/") + "/chat/completions", timeout=180,
+                       json={"model": "local", "messages": messages, "temperature": 0.5, "max_tokens": max_tokens}) as r:
+        r.raise_for_status()
+        data = r.json()
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("invalid_local_llm_response")
+    msg = choices[0].get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(content, str):
+        raise ValueError("invalid_local_llm_response")
+    return content.strip()
 
 
 def _norm(t):
@@ -499,6 +763,15 @@ def offline_route(text, funcs, state, ctx):
         return chama("noticias")
     if re.search(r"\b(camera|foto|fotografa|fotografar|tira foto|o que e isso)\b", t):
         return chama("olhar_camera")
+    if re.search(r"\b(parar|cancelar|encerrar)\b.*(navegac|rota)", t):
+        return chama("parar_navegacao")
+    if re.search(r"(o que (voce|vc) lembra|minhas preferencias|ver memoria|minha memoria)", t):
+        return chama("ver_memoria")
+    m_esq = re.search(r"\b(?:esquec\w*|apag\w*|remov\w*)\s+(?:a\s+|minha\s+)?preferencia(?:\s+(?:de|do|da))?\s+(.+)$", t)
+    if m_esq:
+        chave = m_esq.group(1).strip(" .?!,")
+        if chave:
+            return chama("esquecer_preferencia", chave=chave)
     if re.search(r"\b(rota|navegar|navegacao|como chego|me leva|ir para)\b", t):
         m2 = re.search(r"(?:para|pra|ate)\s+(?:o |a |os |as )?(.+)$", t)
         if m2:

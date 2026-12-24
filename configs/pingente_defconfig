@@ -93,3 +93,8 @@ BR2_PACKAGE_LIBCAMERA_APPS=y
 BR2_PACKAGE_FSWEBCAM=y
 BR2_PACKAGE_TESSERACT_OCR=y
 BR2_PACKAGE_TESSERACT_OCR_LANG_ENG=y
+
+# Banco de fusos horários (tzdata / zoneinfo) alinhado ao timezone padrão do Orbe-OS
+BR2_TARGET_TZ_INFO=y
+BR2_TARGET_TZ_ZONELIST="default"
+BR2_TARGET_LOCALTIME="America/Sao_Paulo"

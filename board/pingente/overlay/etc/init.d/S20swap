@@ -1,24 +1,133 @@
 #!/bin/sh
-# Swap de 256 MB no cartão SD: o Pi Zero 2 W tem só 512 MB e roda
-# Whisper + llama.cpp + Piper em sequência. Sem swap o OOM mata o app.
+# Swap hibrido no Pi Zero 2 W (512 MB):
+# 1) /dev/zram0 (192 MB comprimido em RAM, prioridade 100) -> rapido e poupa o microSD
+# 2) /opt/pingente/swapfile (256 MB no microSD, prioridade 10) -> reserva contra OOM offline
 SWAP=/opt/pingente/swapfile
+PIDFILE=/var/run/swapfile-init.pid
+ZRAM_DEV=/dev/zram0
+ZRAM_SYS=/sys/block/zram0
+ZRAM_SIZE=192M
+
+is_swap_active() {
+  [ -r /proc/swaps ] && grep -Fq "$1 " /proc/swaps 2>/dev/null
+}
+
+is_creating() {
+  [ -f "$PIDFILE" ] || return 1
+  PID="$(cat "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+  case "$PID" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$PID" 2>/dev/null || return 1
+  if [ -r "/proc/$PID/cmdline" ]; then
+    tr '\0' ' ' < "/proc/$PID/cmdline" 2>/dev/null | grep -Eq 'S20swap|swapfile' || return 1
+  fi
+  return 0
+}
+
+start_zram() {
+  if is_swap_active "$ZRAM_DEV"; then
+    echo 0 > /proc/sys/vm/page-cluster 2>/dev/null || true
+    echo "zram: já ativo ($ZRAM_DEV)"
+    return 0
+  fi
+  if [ -b "$ZRAM_DEV" ] && [ -d "$ZRAM_SYS" ]; then
+    echo 1 > "$ZRAM_SYS/reset" 2>/dev/null || true
+    echo lz4 > "$ZRAM_SYS/comp_algorithm" 2>/dev/null || true
+    echo "$ZRAM_SIZE" > "$ZRAM_SYS/disksize" 2>/dev/null || return 1
+    mkswap "$ZRAM_DEV" >/dev/null 2>&1 || return 1
+    swapon -p 100 "$ZRAM_DEV" 2>/dev/null || return 1
+    echo 0 > /proc/sys/vm/page-cluster 2>/dev/null || true
+    echo "zram: ativado ($ZRAM_SIZE, prio 100)"
+    return 0
+  fi
+  return 1
+}
+
+create_swapfile_bg() {
+  if is_creating; then
+    echo "swapfile: criação já em andamento (PID $(cat "$PIDFILE" 2>/dev/null))"
+    return 0
+  fi
+  mkdir -p "$(dirname "$SWAP")" "$(dirname "$PIDFILE")" 2>/dev/null || true
+  AVAIL_MB="$(df -Pm "$(dirname "$SWAP")" 2>/dev/null | awk 'NR==2{print $4}')"
+  case "$AVAIL_MB" in ''|*[!0-9]*) AVAIL_MB=0 ;; esac
+  if [ "$AVAIL_MB" -lt 320 ]; then
+    echo "swapfile: espaço livre insuficiente (${AVAIL_MB} MB < 320 MB), pulando criação"
+    return 1
+  fi
+  printf "swapfile: criando 256 MB atomicamente em segundo plano... "
+  (
+    DD_PID=""
+    trap 'if [ -n "$DD_PID" ]; then kill "$DD_PID" 2>/dev/null || true; wait "$DD_PID" 2>/dev/null || true; fi; rm -f "$SWAP.tmp" "$PIDFILE"; exit 0' INT TERM
+    trap 'rm -f "$SWAP.tmp" "$PIDFILE"' EXIT
+    rm -f "$SWAP.tmp"
+    dd if=/dev/zero of="$SWAP.tmp" bs=1M count=256 2>/dev/null &
+    DD_PID=$!
+    wait "$DD_PID"
+    DD_RC=$?
+    DD_PID=""
+    if [ "$DD_RC" -eq 0 ]; then
+      chmod 600 "$SWAP.tmp" &&
+      mkswap "$SWAP.tmp" >/dev/null 2>&1 &&
+      mv -f "$SWAP.tmp" "$SWAP" &&
+      swapon -p 10 "$SWAP" 2>/dev/null
+    fi
+    rm -f "$SWAP.tmp" "$PIDFILE"
+    trap - EXIT INT TERM
+  ) &
+  echo "$!" > "$PIDFILE" 2>/dev/null || true
+  echo OK
+}
+
 case "$1" in
   start)
-    if [ -f "$SWAP" ]; then
-      swapon "$SWAP" 2>/dev/null
-      echo "swap: ativado"
+    start_zram || echo "zram: indisponivel, usando apenas swapfile"
+    if is_swap_active "$SWAP"; then
+      echo "swapfile: já ativo ($SWAP)"
+    elif [ -f "$SWAP" ]; then
+      if swapon -p 10 "$SWAP" 2>/dev/null; then
+        echo "swapfile: ativado (prio 10)"
+      else
+        echo "swapfile: corrompido/truncado, recriando..."
+        rm -f "$SWAP"
+        create_swapfile_bg
+      fi
     else
-      printf "swap: criando 256 MB em segundo plano... "
-      ( dd if=/dev/zero of="$SWAP" bs=1M count=256 2>/dev/null
-        chmod 600 "$SWAP"
-        mkswap "$SWAP" >/dev/null 2>&1
-        swapon "$SWAP" 2>/dev/null ) &
-      echo OK
+      create_swapfile_bg
     fi
-    echo 60 > /proc/sys/vm/swappiness 2>/dev/null || true
+    echo 80 > /proc/sys/vm/swappiness 2>/dev/null || true
     ;;
   stop)
-    swapoff "$SWAP" 2>/dev/null ;;
+    if is_creating; then
+      PID="$(cat "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+      kill "$PID" 2>/dev/null || true
+      for _ in 1 2 3 4 5; do
+        kill -0 "$PID" 2>/dev/null || break
+        sleep 1
+      done
+      if kill -0 "$PID" 2>/dev/null; then
+        kill -9 "$PID" 2>/dev/null || true
+      fi
+    fi
+    rm -f "$PIDFILE" "$SWAP.tmp"
+    swapoff "$ZRAM_DEV" 2>/dev/null || true
+    echo 1 > "$ZRAM_SYS/reset" 2>/dev/null || true
+    swapoff "$SWAP" 2>/dev/null || true ;;
+  status)
+    ACTIVE=0
+    if is_swap_active "$ZRAM_DEV"; then
+      echo "zram: ativo ($ZRAM_DEV)"
+      ACTIVE=1
+    else
+      echo "zram: inativo"
+    fi
+    if is_swap_active "$SWAP"; then
+      echo "swapfile: ativo ($SWAP)"
+      ACTIVE=1
+    else
+      echo "swapfile: inativo"
+    fi
+    [ "$ACTIVE" -eq 1 ] && exit 0
+    exit 3 ;;
   restart) "$0" stop; "$0" start ;;
-  *) echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+  *) echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
 esac

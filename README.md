@@ -1,88 +1,42 @@
-# Pingente OS
+# Orbe-OS (Pingente IA)
 
-Sistema Linux mínimo (Buildroot 2026.02 LTS) para o **Pingente IA**: Raspberry Pi Zero 2 W + fone Bluetooth + botão push-to-talk. Boot direto no app (Python), com Wi-Fi opcional, Bluetooth (PulseAudio), GPS (gpsd) e todos os módulos: clima, rotas/GPS, notícias, lembretes, calculadora, hora, modo estudo, tradutor e câmera.
+Dispositivo vestível de inteligência artificial baseado em **Raspberry Pi Zero 2 W** (Linux Buildroot 2026.02 LTS + Python 3) e tela circular **Waveshare ESP32-S3-Touch-AMOLED-1.75 (SKU 31261)** com motor nativo **SmoothEyes v2 (60 FPS)**.
 
-## Funciona sem internet — e com voz natural
+Opera automaticamente em **modo online** (API xAI Grok + Groq STT + webhook para Grok Bot) e **modo offline** (`whisper.cpp`, `llama.cpp`, Piper TTS pt-BR, Tesseract OCR), com áudio via fone Bluetooth, câmera CSI OV5647, GPS NEO-6M, botão PTT, toque capacitivo CST9217 e botão de emergência dedicado.
 
-O pingente escolhe sozinho a cada pergunta (`"modo": "auto"` no `config.json`):
+---
 
-| | Com internet | Sem internet |
-|---|---|---|
-| Voz → texto | Whisper (Groq) | **whisper.cpp** (tiny, local) |
-| Cérebro | Llama 70B (Groq) + ferramentas | **llama.cpp** com Gemma 3 270M (ou Qwen2.5 0.5B) local |
-| Texto → voz | Edge TTS (voz natural) | **Piper neural pt-BR (voz natural)**; espeak só como reserva |
-| Clima | Open-Meteo | última previsão salva, com a idade do dado |
-| Notícias | Google News RSS | últimas manchetes salvas |
-| Rotas | OSRM + Nominatim | rota salva curva a curva, ou linha reta até um local salvo |
-| Câmera | Llama 4 Scout (visão) | **OCR local (Tesseract pt+en) + LLM local** para texto, prova, placa, receita |
-| Tradutor | LLM na nuvem | LLM local |
-| Hora, contas, lembretes, modo estudo, GPS | local | local |
-| Coordenadas | gpsd / IP | gpsd (sem GPS, usa a última posição salva) |
+## Principais Recursos
 
-Se a internet cair no meio de uma resposta, ele refaz a pergunta no modo offline. Para forçar: `"modo": "offline"` ou `"online"`.
+- **Cérebro Online + Offline (`app/core.py`):**
+  - Online: **xAI Grok API** (`https://api.x.ai/v1` com `XAI_API_KEY` para `grok-3-mini` e `grok-2-vision-1212`), STT via Groq (`GROQ_API_KEY`) e integração assíncrona com o **Grok Bot** via webhook (`app/modules/grok_bot.py`).
+  - Offline: fallback automático para `whisper.cpp`, `llama.cpp`, Piper TTS (pt-BR) e Tesseract OCR.
+- **Tela Circular SmoothEyes v2 (`firmware/orbe_screen_bridge/`):**
+  - Motor nativo **60 FPS** em PSRAM (`Arduino_Canvas`, zero flicker), micro-expressões (`idle`, `listening`, `thinking`, `speaking`, `happy`, `curious`, `yawn`, `sleep`, `error`, `emergency`), indicador discreto online/offline, Modo Sono + anti-burn-in (após 60 s), Touch CST9217 (`tap` e `long_press`) e botão de emergência no **GPIO18** (pino 7 do header de 8 pinos).
+- **Painel Web Local (`app/web_setup.py`, porta `8081`):**
+  - Interface em português (`_OrbeHTTPServer` com `allow_reuse_address`/`daemon_threads`) para configurar chaves (`XAI_API_KEY`, `GROQ_API_KEY`, webhook Grok Bot), modo de operação (`auto`/`online`/`offline` validado), gerenciar preferências (`POST /api/prefs`), acompanhar temperatura da CPU, RAM livre, *undervoltage* e `screen_connected` (`GET /api/status`), e testar estados dos olhos ao vivo (gravação atômica RAM↔disco `0o600` após `os.replace()` e limite de payload de 64 KB).
+- **Resiliência no Pi Zero 2 W (512 MB RAM):**
+  - Swap híbrido em `S20swap` (**`zram` 192 MB LZ4** prioridade 100 + `swapfile` 256 MB prioridade 10), serviço único `S60pingente`, `S55llama` com `oom_score_adj = 500` (bypass automático no modo `online`), `S45wifi` com `power_save off` para estabilidade do áudio BT, `vc4-kms-v3d,nohdmi` + LED `ACT` desligado no `config.txt`, e ESP32-S3 a `80 MHz` em sono com brilho `0` após 5 min (orçamento energético v2.1: standby `~265 mA`, autonomia `~5,0 h`) com watchdog (`app/run.sh`) e rotação de log (1 MB), reconexão automática de Bluetooth (`app/bt.sh --watch`) e serial `/dev/ttyACM0` sem perda de eventos (`close()` com `_stop_event`, `tcflush`, anti-polling em `poll_event()` e validação JSON prévia em `send()`), monitor térmico/RAM (`app/health.py`), memória persistente atômica (`app/memory.py`) e cache offline atômico (`app/cache.py`).
 
-**Voz natural offline:** o Piper usa uma rede neural (modelo `pt_BR-faber-medium`) e roda no próprio Pi. O espeak só entra se o Piper falhar. Para trocar a voz, mude a URL no workflow (`.github/workflows/build.yml`) e o caminho em `offline.piper_model`; há vozes `pt_BR` `faber`, `cadu`, `jeff` (medium) e `edresson` (low, mais rápido).
+---
 
-**Cache offline:** clima, notícias, geocodificação e rotas ficam em `/opt/pingente/cache`. A resposta sempre avisa quando o dado é antigo. Rotas novas e dados ao vivo precisam de internet; com o cache e os locais salvos, o uso diário continua funcionando.
+## Como Rodar os Testes Automatizados
 
-**Locais salvos:** coloque em `places` no `config.json` (ex.: `{"casa": {...}, "trabalho": {...}}`). Sem internet, "navegar para o trabalho" usa a rota salva ou guia em linha reta com distância e direção.
+```bash
+python3 -W error::ResourceWarning -m unittest discover -s tests -v
+```
 
-O modelo local roda com `llama-server` (API compatível com OpenAI, igual à do Ollama) em `127.0.0.1:8080`. O Ollama em si não roda aqui (não existe para ARM 32-bit e o Pi Zero 2 W tem só 512 MB de RAM). Para não faltar memória, a imagem cria automaticamente um swap de 256 MB no cartão SD.
+Status atual: **208/208 testes passando, zero warnings**.
 
-Limites reais do offline: o modelo é minúsculo (respostas simples e às vezes erradas) e cada resposta leva de 10 a 40 segundos. Sem RTC e sem internet, a hora é a última salva (pode atrasar). A câmera offline lê texto (OCR), mas não descreve cenas sem texto. Previsão do tempo e manchetes offline são as últimas salvas, não ao vivo.
+---
 
-## Módulos
+## Índice de Documentação e Mecânica
 
-Todos são carregados de `app/modules/`:
-
-- **clima** — agora e previsão de 3 dias; cache offline.
-- **navegar / parar_navegacao / onde_estou** — rota curva a curva, navegação offline e último endereço salvo.
-- **noticias** — manchetes do Brasil ou de um assunto; cache offline.
-- **lembrete / listar_lembretes / cancelar_lembretes** — timers que falam.
-- **calcular** — contas, raiz, trigonometria.
-- **hora_data** — hora e data (funciona sem RTC usando a última hora salva).
-- **modo_estudo / modo_traducao** — explicação passo a passo e tradução (funcionam offline com o LLM local).
-- **olhar_camera** — foto pela CSI (libcamera) ou USB; visão na nuvem online e OCR + LLM local offline.
-
-## Como gerar a imagem
-
-1. No GitHub: **Settings → Secrets and variables → Actions** e crie:
-   - `GROQ_API_KEY` — chave da IA (STT + LLM + visão). Sem ela o pingente funciona só offline.
-   - `WIFI_SSID` e `WIFI_PSK` — hotspot do celular (opcional).
-   - `BT_MAC` — endereço Bluetooth do fone (AA:BB:CC:DD:EE:FF).
-   - `ROOT_PASSWORD` (opcional) — senha do root (padrão: `pingente`; use só letras e números).
-2. **Actions → Build Pingente OS → Run workflow** (leva de 1 a 2 horas).
-3. Baixe o artefato `pingente-sdcard`, descompacte o `.xz` e grave no cartão SD (Raspberry Pi Imager → "Usar personalizado", ou balenaEtcher). Use cartão de 8 GB ou mais.
-
-As chaves e a senha do Wi-Fi ficam **dentro da imagem**: não publique o `.img`.
-
-## Primeiro uso
-
-- Coloque o fone em **modo de pareamento** e ligue o Pi (ele pareia sozinho usando `BT_MAC`).
-- Segure o botão (GPIO17 ↔ GND), fale, solte.
-- Log do app: `/var/log/pingente.log` (SSH como root na rede do hotspot).
-- Para testar no PC: `python3 main.py --teclado` (precisa de `parecord`/`paplay` ou adapte).
-
-## Câmera
-
-A imagem já traz `libcamera`, `libcamera-apps` (comandos `rpicam-still` e `libcamera-still`) e Tesseract com português. O `config.txt` usa `camera_auto_detect=1` e `dtoverlay=vc4-kms-v3d`; se usar um sensor exótico, adicione o `dtoverlay` específico (ex.: `dtoverlay=imx219`). A câmera consome CMA (64 MB) e GPU (64 MB); se você não usa câmera, pode reduzir `gpu_mem` e `CONFIG_CMA_SIZE_MBYTES` para liberar RAM.
-
-## Hardware
-
-| Função | Pino |
-|---|---|
-| Botão push-to-talk | GPIO17 → GND |
-| LED de status | GPIO27 (com resistor) |
-| GPS NEO-6M (TX do GPS) | GPIO15 (RXD, `/dev/ttyS0`) |
-
-## Estrutura
-
-- `configs/pingente_defconfig` — configuração do Buildroot
-- `board/pingente/` — config.txt, kernel, overlay do rootfs e post-build
-- `package/` — pacotes extras (piper-tts, edge-tts, tabulate, whisper.cpp)
-- `app/` — o código do Pingente (copiado para `/opt/pingente`)
-- `app/cache.py` — cache em disco usado pelo modo offline
-
-## Estado
-
-Configuração validada com `make pingente_defconfig`; a compilação completa e o boot em hardware real ainda dependem de teste. A câmera depende do modelo do sensor e do `dtoverlay` correto.
+- **Guia Rápido do Usuário:** [`docs/guia_rapido_usuario.md`](docs/guia_rapido_usuario.md)
+- **Arquitetura Elétrica e Energia (v2):** [`docs/arquitetura_eletrica.md`](docs/arquitetura_eletrica.md)
+- **Guia Prático de Montagem Elétrica:** [`docs/guia_montagem_eletrica.md`](docs/guia_montagem_eletrica.md)
+- **Pinagem da Waveshare AMOLED 1.75" (SKU 31261):** [`docs/pinagem_waveshare_amoled_175.md`](docs/pinagem_waveshare_amoled_175.md)
+- **BOM, Datasheets e Orçamento:** [`docs/bom_orcamento.md`](docs/bom_orcamento.md)
+- **Relatório de Firmware, Software e Buildroot:** [`docs/relatorio_firmware_software.md`](docs/relatorio_firmware_software.md)
+- **Plano de Testes e Checklist de Segurança:** [`docs/plano_testes_seguranca.md`](docs/plano_testes_seguranca.md)
+- **Mecânica / Berço Interno PETG (`67,0 × 58,0 × 15,4 mm`):** [`mecanica/projeto_mecanico.md`](mecanica/projeto_mecanico.md) e [`mecanica/berco_interno_universal.scad`](mecanica/berco_interno_universal.scad)

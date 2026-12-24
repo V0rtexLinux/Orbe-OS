@@ -6,7 +6,10 @@ disable_overscan=1
 gpu_mem=64
 # Câmera CSI (libcamera): detecta o sensor e habilita o pipeline vc4/KMS
 camera_auto_detect=1
-dtoverlay=vc4-kms-v3d
+dtoverlay=vc4-kms-v3d,nohdmi
+# Economia de energia em standby (~5-8 mA): desliga LED ACT onboard do Pi
+dtparam=act_led_trigger=none
+dtparam=act_led_activelow=off
 # Bluetooth fica na UART PL011 (estavel p/ audio); GPS usa a mini-UART (/dev/ttyS0)
 enable_uart=1
 core_freq=250
@@ -14,3 +17,8 @@ core_freq=250
 dtoverlay=gpio-key,gpio=17,active_low=1,gpio_pull=up,keycode=183,label=PTT
 # LED de status no GPIO27 -> /sys/class/leds/pingente
 dtoverlay=gpio-led,gpio=27,label=pingente,trigger=none
+# Boot headless mais rápido, áudio 100% Bluetooth e hardware watchdog BCM2835/2710
+dtparam=audio=off
+disable_splash=1
+boot_delay=0
+dtparam=watchdog=on
