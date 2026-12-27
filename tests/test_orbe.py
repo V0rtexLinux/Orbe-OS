@@ -4416,5 +4416,139 @@ class TestCiclo155WebSetupUrlAndSecretValidation(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+
+class TestMemoriaEpisodica(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "ep.db")
+        self.ctx = __import__('types').SimpleNamespace(
+            cfg={"memoria_episodica_db": self.db_path},
+            state={"perfil_hardware": "dock", "modo_operacional": "foco"},
+        )
+        from modules import memoria_episodica
+        self.tools = {t["name"]: t["run"] for t in memoria_episodica.register(self.ctx)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_registrar_e_buscar_episodio(self):
+        res = self.tools["registrar_episodio"](
+            titulo="Prova de Física",
+            conteudo="Revisar leis de Newton e cinemática",
+            categoria="prova",
+            tags="escola fisica",
+            prioridade="alta",
+        )
+        self.assertIn("Episódio #1 salvo", res)
+        busca = self.tools["buscar_memoria_episodica"](consulta="Newton cinemática")
+        self.assertIn("Prova de Física", busca)
+
+    def test_lembrete_proativo_respeita_modo_foco(self):
+        self.tools["registrar_episodio"](
+            titulo="Lembrete casual",
+            conteudo="Ver vídeo depois",
+            categoria="geral",
+            lembrar_em="2026-01-01T10:00:00+00:00",
+            prioridade="baixa",
+        )
+        self.tools["registrar_episodio"](
+            titulo="Prova de Matemática",
+            conteudo="Trazer régua e calculadora",
+            categoria="prova",
+            lembrar_em="2026-01-01T10:00:00+00:00",
+            prioridade="alta",
+        )
+        out = self.tools["verificar_lembretes_proativos"](agora_epoch=1800000000)
+        self.assertIn("Prova de Matemática", out)
+        self.assertNotIn("Lembrete casual", out)
+        # Já notificado não repete
+        out2 = self.tools["verificar_lembretes_proativos"](agora_epoch=1800000000)
+        self.assertIn("Sem lembretes proativos pendentes", out2)
+
+
+class TestOrbeVivo(unittest.TestCase):
+    def test_detector_imu_gestos_e_modo_seguro(self):
+        from modules.orbe_vivo import DetectorIMUGestos
+        det = DetectorIMUGestos()
+        # Leitura inválida (NaN) -> modo seguro
+        inval = det.processar_amostra(float("nan"), 0, 1, 0, 0, 0, ts=1.0)
+        self.assertFalse(inval["ok"])
+        self.assertEqual(inval["erro"], "imu_leitura_invalida")
+
+        # Double tap na carcaça
+        r1 = det.processar_amostra(2.5, 0, 0, 0, 0, 0, ts=2.0)
+        self.assertIsNone(r1["gesto"])
+        r2 = det.processar_amostra(2.6, 0, 0, 0, 0, 0, ts=2.2)
+        self.assertEqual(r2["gesto"], "double_tap")
+        self.assertEqual(r2["acao"], "silenciar_audio")
+
+        # Giro de pulso após cooldown
+        r3 = det.processar_amostra(0, 0, 1.0, 260.0, 0, 0, ts=3.5)
+        self.assertEqual(r3["gesto"], "wrist_flick")
+        self.assertEqual(r3["acao"], "gravar_nota_rapida")
+
+        # Repouso na mesa (3 ticks) -> modo foco
+        for i in range(3):
+            rr = det.processar_amostra(0, 0, 1.0, 0, 0, 0, ts=5.0 + i * 0.2)
+        self.assertEqual(rr["gesto"], "dock_rest")
+        self.assertEqual(rr["modo"], "foco")
+
+        # Levantar da mesa -> modo conversa
+        rp = det.processar_amostra(0.3, 0.2, 1.1, 60.0, 0, 0, ts=6.0)
+        self.assertEqual(rp["gesto"], "pick_up")
+        self.assertEqual(rp["modo"], "conversa")
+
+    def test_expressao_olhos_audio(self):
+        from modules.orbe_vivo import calcular_expressao_audio
+        f = calcular_expressao_audio(0.6, direcao_som_graus=45.0, estado="calmo", t_s=1.0)
+        self.assertEqual(f["cor"], "#FFFFFF")
+        self.assertEqual(f["expressao"], "falando")
+        self.assertGreater(f["olhar_x_px"], 0)
+        self.assertFalse(f["piscando"])
+
+        pisc = calcular_expressao_audio(0.0, direcao_som_graus=0.0, estado="calmo", t_s=3.7)
+        self.assertTrue(pisc["piscando"])
+        self.assertAlmostEqual(pisc["abertura"], 0.08)
+
+
+class TestPluginsHotSwap(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ctx = __import__('types').SimpleNamespace(cfg={"plugins_dir": self.tmp.name}, state={})
+        from modules import plugins_hotswap
+        self.tools = {t["name"]: t["run"] for t in plugins_hotswap.register(self.ctx)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_sandbox_bloqueia_import_proibido(self):
+        malicioso = os.path.join(self.tmp.name, "bad_skill.py")
+        with open(malicioso, "w", encoding="utf-8") as fh:
+            fh.write("import subprocess\ndef run(args): return 'nope'\n")
+        res = self.tools["carregar_plugin"](nome="bad_skill")
+        self.assertIn("bloqueado pela sandbox", res)
+
+    def test_carregar_executar_e_descarregar_plugin_seguro(self):
+        seguro = os.path.join(self.tmp.name, "saudacao.py")
+        with open(seguro, "w", encoding="utf-8") as fh:
+            fh.write(
+                "DESCRIPTION = 'Saudação simples'\n"
+                "PERMISSIONS = ['comunicacao']\n"
+                "def run(args):\n"
+                "    return f\"Oi, {args.get('nome', 'Orbe')}!\"\n"
+            )
+        r_load = self.tools["carregar_plugin"](nome="saudacao")
+        self.assertIn("carregado", r_load)
+        # Sem confirmação deve bloquear permissão sensível
+        r_block = self.tools["executar_plugin"](nome="saudacao", args={"nome": "Hero"}, confirmado=False)
+        self.assertIn("confirmação obrigatória", r_block)
+        # Com confirmação executa
+        r_ok = self.tools["executar_plugin"](nome="saudacao", args={"nome": "Hero"}, confirmado=True)
+        self.assertEqual(r_ok, "Oi, Hero!")
+        # Descarregar
+        r_unload = self.tools["descarregar_plugin"](nome="saudacao")
+        self.assertIn("descarregado", r_unload)
+
+
 if __name__ == "__main__":
     unittest.main()
