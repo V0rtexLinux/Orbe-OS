@@ -7,6 +7,7 @@
 #include <ArduinoJson.h>
 #include "assembly_sense.h"
 #include "wiring_hw.h"
+#include "termico_hw.h"
 
 namespace assembly {
 
@@ -34,6 +35,12 @@ static bool diaryPending = false;
 static float temps[sense::HEAT_SENSORS] = {NAN, NAN, NAN};
 static uint16_t battMv = 0;
 static bool vbus = false, battery = false, charging = false;
+static termico::Monitor thermal;
+static bool chargeEnabled = false;
+static int chargeMa = 0;
+static uint32_t lastThermal = 0;
+static bool thermalStarted = false;
+static bool thermalAdcOk = false;
 
 // Amostra do IMU publicada pela tarefa do IMU.
 struct Sample { float ax, ay, az, gyro, qmiTemp; uint32_t at; uint32_t seq; };
@@ -65,13 +72,53 @@ static int axpRead(uint8_t reg) {
   if (Wire.requestFrom((int)AXP_ADDR, 1) != 1) return -1;
   return Wire.read();
 }
+static bool axpWrite(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(AXP_ADDR);
+  Wire.write(reg);
+  Wire.write(val);
+  return Wire.endTransmission() == 0;
+}
 static bool axpSetBit(uint8_t reg, uint8_t bit) {
   int v = axpRead(reg);
   if (v < 0) return false;
-  Wire.beginTransmission(AXP_ADDR);
-  Wire.write(reg);
-  Wire.write((uint8_t)(v | (1 << bit)));
-  return Wire.endTransmission() == 0;
+  return axpWrite(reg, (uint8_t)(v | (1 << bit)));
+}
+static bool axpClrBit(uint8_t reg, uint8_t bit) {
+  int v = axpRead(reg);
+  if (v < 0) return false;
+  return axpWrite(reg, (uint8_t)(v & ~(1 << bit)));
+}
+
+// Mesmos registradores da XPowersLib: ICC em 0x62 e carga da célula no bit 1 de 0x18.
+static bool axpSetChargeMa300() {
+  int v = axpRead(termico::AXP_REG_ICC);
+  if (v < 0) return false;
+  uint8_t next = (uint8_t)((v & 0xE0) | termico::AXP_ICC_300MA);
+  if ((v & 0x1F) == termico::AXP_ICC_300MA) { chargeMa = termico::CHARGE_MA; return true; }
+  if (!axpWrite(termico::AXP_REG_ICC, next)) return false;
+  chargeMa = termico::CHARGE_MA;
+  return true;
+}
+static bool axpSetChargeEnabled(bool on) {
+  bool ok = on ? axpSetBit(termico::AXP_REG_CHG, 1) : axpClrBit(termico::AXP_REG_CHG, 1);
+  if (ok) chargeEnabled = on;
+  return ok;
+}
+static void axpRefreshCharge() {
+  int icc = axpRead(termico::AXP_REG_ICC);
+  if (icc >= 0) chargeMa = termico::iccToMa((uint8_t)icc);
+  int chg = axpRead(termico::AXP_REG_CHG);
+  if (chg >= 0) chargeEnabled = (chg >> 1) & 1;
+}
+static void applyChargePolicy() {
+  if (!axpOk) return;
+  axpSetChargeMa300();
+  if (thermal.chargeCut) axpSetChargeEnabled(false);
+  else {
+    axpSetChargeMa300();   // Reafirma 300 mA sempre que a carga volta
+    axpSetChargeEnabled(true);
+  }
+  axpRefreshCharge();
 }
 
 static void saveMode() {
@@ -230,7 +277,11 @@ inline void begin(bool displayOk, uint32_t now) {
   if (axpOk) {
     axpSetBit(0x30, 4);   // ADC de temperatura interna do AXP2101
     axpSetBit(0x30, 0);   // ADC de tensão da bateria
+    axpSetChargeMa300();
+    axpSetChargeEnabled(false);  // Sem temperatura válida a carga fica cortada
   }
+  thermalAdcOk = termico::hwBegin();
+  pinMode(termico::NTC_ADC_GPIO, INPUT);
 }
 
 static uint32_t lastHeat = 0, lastScan = 0, lastPower = 0, lastImuSeq = 0, lastImuAt = 0;
@@ -253,6 +304,67 @@ static void pollPower(uint32_t now) {
   sense::Out out[4];
   int n = power.update(vbus, battery, charging, battMv, out, 4);
   for (int i = 0; i < n; ++i) offer(now, out[i]);
+}
+
+static void emitThermal(uint32_t now) {
+  JsonDocument d;
+  d["event"] = "body_event";
+  d["name"] = termico::stateName(thermal.state);
+  d["assembly"] = mode;
+  d["critical"] = termico::critical(thermal.state);
+  d["t_ms"] = now;
+  JsonObject data = d["data"].to<JsonObject>();
+  data["state"] = termico::stateName(thermal.state);
+  if (isfinite(thermal.lastTemp)) data["battery_temp_c"] = roundf(thermal.lastTemp * 10) / 10;
+  if (thermal.lastMv >= 0) data["battery_ntc_mv"] = thermal.lastMv;
+  data["charge_enabled"] = chargeEnabled;
+  data["charge_current_ma"] = chargeMa;
+  char text[160];
+  if (thermal.state == termico::ST_ALERT)
+    snprintf(text, sizeof(text), "Bateria em %.1f C: alerta termico", thermal.lastTemp);
+  else if (thermal.state == termico::ST_CUT_HOT)
+    snprintf(text, sizeof(text), "Bateria quente (%.1f C): carga cortada", thermal.lastTemp);
+  else if (thermal.state == termico::ST_CUT_COLD)
+    snprintf(text, sizeof(text), "Bateria fria (%.1f C): carga cortada", thermal.lastTemp);
+  else if (thermal.state == termico::ST_FAULT_OPEN)
+    snprintf(text, sizeof(text), "NTC da bateria aberto: carga cortada");
+  else if (thermal.state == termico::ST_FAULT_SHORT)
+    snprintf(text, sizeof(text), "NTC da bateria em curto: carga cortada");
+  else if (thermal.state == termico::ST_ADC_UNAVAILABLE)
+    snprintf(text, sizeof(text), "ADC do NTC indisponivel: carga cortada");
+  else
+    snprintf(text, sizeof(text), "Bateria em %.1f C (normal)", thermal.lastTemp);
+  d["text"] = text;
+  char line[512];
+  size_t n = serializeJson(d, line, sizeof(line));
+  if (n && n < sizeof(line)) Serial.println(line);
+  d.remove("event");
+  d["type"] = "body_event";
+  Msg m{};
+  n = serializeJson(d, m.json, sizeof(m.json));
+  if (outbox && n && n < sizeof(m.json)) {
+    if (xQueueSend(outbox, &m, 0) != pdTRUE) {
+      Msg drop;
+      xQueueReceive(outbox, &drop, 0);
+      xQueueSend(outbox, &m, 0);
+    }
+  }
+  const char *f = termico::stateFace(thermal.state);
+  if (f) {
+    strlcpy(facePending, f, sizeof(facePending));
+    faceReady = true;
+  }
+}
+
+static void pollThermal(uint32_t now) {
+  if (thermalStarted && now - lastThermal < termico::POLL_MS) return;
+  thermalStarted = true;
+  lastThermal = now;
+  int mv = -1;
+  bool ok = thermalAdcOk && termico::hwSampleMedian(&mv);
+  bool changed = ok ? thermal.applyMv(mv) : thermal.applyAdcFail();
+  applyChargePolicy();
+  if (changed) emitThermal(now);
 }
 
 static void pollHeat(uint32_t now, const Sample &s, bool imuFresh) {
@@ -371,6 +483,8 @@ inline void poll(uint32_t now, bool pressed) {
   for (int i = 0; i < tn; ++i) offer(now, t[i]);
 
   pollPower(now);
+  applyChargePolicy();   // Reafirma 300 mA e o corte, mesmo se a leitura de energia falhar
+  pollThermal(now);
   pollHeat(now, s, fresh);
   pollScan(now);
   diary(now);
@@ -398,6 +512,11 @@ inline void status(JsonObject o) {
   o["vbus"] = vbus;
   o["battery"] = battery;
   o["charging"] = charging;
+  o["battery_thermal"] = termico::stateName(thermal.state);
+  if (isfinite(thermal.lastTemp)) o["battery_temp_c"] = roundf(thermal.lastTemp * 10) / 10;
+  if (thermal.lastMv >= 0) o["battery_ntc_mv"] = thermal.lastMv;
+  o["charge_enabled"] = chargeEnabled;
+  o["charge_current_ma"] = chargeMa;
   JsonArray a = o["i2c"].to<JsonArray>();
   for (int i = 1; i < 128; ++i) if (scan.stable[i]) {
     char b[8];

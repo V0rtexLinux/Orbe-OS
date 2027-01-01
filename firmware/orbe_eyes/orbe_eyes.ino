@@ -500,7 +500,7 @@ void pollSerial() {
         if (b != ' ' && b != '\t') { content = true; break; }
       }
       if (content) {
-        char out[768];
+        char out[896];
         bool deferred = false;
         if (!deviceCommand(reader.buf, reader.len, out, sizeof(out)))
           deferred = ctl.handle(reader.buf, reader.len, now, out, sizeof(out));

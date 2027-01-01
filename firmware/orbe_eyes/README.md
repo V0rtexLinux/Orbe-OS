@@ -39,7 +39,7 @@ Fonte: [Waveshare — referência de hardware](https://github.com/waveshareteam/
 | Áudio para ES8311 / vindo do ES7210 | GPIO 8 / GPIO 10 |
 | Amplificador | GPIO 46 |
 | Botão de emergência opcional | GPIO 18, pino 7 do header; botão entre o pino e GND, com 100 nF em paralelo |
-| NTC do Orbe | GPIO 16, não utilizado por este firmware |
+| NTC da LiPo 602535 | GPIO 16, pino 8 do header, ADC2_CH5; divisor 3,3 V → 10 kΩ 1% → GPIO16 → NTC → GND, com 100 nF no nó |
 | Pi Zero 2 W / gravação | USB-C, 115200 baud |
 
 Alimentação pelo USB-C de 5 V; GPIOs em 3,3 V. Não aplicar 5 V nos GPIOs. Na variante -G (SKU 31264), o GPIO 18 pode ser usado pelo GNSS; confira antes de ligar o botão.
@@ -218,10 +218,11 @@ Os campos antigos `mood`, `anim`, `pos`, `blink` e `idle` continuam válidos, as
 1. **Rosto serial:** envie os estados da tabela e `selftest`; confira cores, piscadas e transições.
 2. **IMU:** deixe a placa parada por um segundo ao ligar. Incline-a: os olhos devem acompanhar. Balance-a com cuidado: deve mostrar `dizzy` por cerca de 2 s.
 3. **Offline:** grave sem `secrets.h` ou desligue o Wi-Fi. O rosto e a serial devem continuar funcionando.
-4. **Wi-Fi e bridge:** envie `{"cmd":"device_status"}`. Confira `wifi`, `bridge`, `audio` e `imu` verdadeiros.
+4. **Wi-Fi e bridge:** envie `{"cmd":"device_status"}`. Confira `wifi`, `bridge`, `audio` e `imu` verdadeiros, além de `battery_temp_c`, `battery_ntc_mv`, `battery_thermal`, `charge_enabled` e `charge_current_ma`.
 5. **Voz:** segure a tela, pergunte algo e solte. O rosto deve mostrar ouvindo, pensando e falando, e terminar aguardando.
 6. **Emergência:** pressione o botão durante a fala; o som deve parar.
 7. **Servos:** somente com a variante habilitada, comece com ângulos pequenos e deixe espaço livre.
+8. **Térmica da bateria:** veja a seção abaixo. Não aqueça a LiPo de forma brusca.
 
 Testes automáticos, a partir desta pasta:
 
@@ -307,23 +308,63 @@ A sondagem usa pull fraco e pulsos de 60 µs só em pinos seguros. GPIO18 nunca 
 {"cmd":"wiring_clear_fault"}
 ```
 
+## Proteção térmica da bateria
+
+A LiPo 602535 (600 mAh) tem NTC 10 kΩ no fio amarelo. O pino TS do AXP2101 vai ao NTC de 10 kΩ da própria placa, não à bateria; por isso o NTC da célula entra no ESP32 pelo GPIO16.
+
+Circuito: 3,3 V → 10 kΩ 1% → GPIO16 → NTC → GND, com 100 nF entre GPIO16 e GND. A leitura usa mediana de 3 amostras a cada 5 s, em mV calibrados (`adc_oneshot_get_calibrated_result`, o mesmo caminho de `analogReadMilliVolts`). A temperatura sai da equação Beta. `NTC_BETA` vale 3950 e está marcado **PROVISÓRIO** no topo de `termico_ntc.h`.
+
+Limiares, iguais a `app/modules/termico_ntc.py` (histerese exclusiva: religa só com 5 °C < T < 36 °C):
+
+| Estado | Condição | Carga | Rosto |
+|---|---|---|---|
+| `ok` | leitura válida, fora dos casos abaixo | ligada, 300 mA | — |
+| `alert` | ≥ 38 °C | ligada | `unimpressed` |
+| `cut_hot` | ≥ 42 °C, ou ainda ≥ 36 °C depois de um corte | cortada no AXP2101 | emergência |
+| `cut_cold` | ≤ 0 °C, ou ainda ≤ 5 °C depois de um corte | cortada | emergência |
+| `fault_open` | > 3,15 V | cortada na hora | emergência |
+| `fault_short` | < 0,15 V | cortada na hora | emergência |
+| `adc_unavailable` | 3 amostras seguidas sem ADC válido | cortada | emergência |
+
+No boot a corrente fica em 300 mA (`ICC` 0x62 = 9, o mesmo valor de `setChargerConstantCurr` da XPowersLib) e a carga só liga depois da primeira temperatura segura. O firmware já falava com o AXP2101 por I²C em 0x34; o corte usa o bit 1 do registrador 0x18, como `enableCellbatteryCharge` / `disableCellbatteryCharge`. A corrente de 300 mA é reafirmada sempre que a carga volta. O exemplo da Waveshare usa 400 mA; este firmware não copia esse valor.
+
+ADC2 e Wi-Fi no ESP32-S3: o Arduino-ESP32 3.3.10 usa ESP-IDF 5.5.4. A documentação do oneshot diz que o ADC2 também é usado pelo Wi-Fi e que `adc_oneshot_read()` pode devolver `ESP_ERR_TIMEOUT` com resultado inválido ([ESP-IDF 5.5.1, ESP32-S3 ADC Oneshot](https://docs.espressif.com/projects/esp-idf/en/v5.5.1/esp32s3/api-reference/peripherals/adc_oneshot.html)). No ESP32 clássico o ADC2 falha sempre com Wi-Fi ligado; no S3 a leitura oneshot pode funcionar, mas não é garantida. `analogReadMilliVolts()` esconde o erro e devolve 0. Qualquer falha, timeout ou valor inválido conta como amostra ruim: a carga cai na hora e, após 3 amostras seguidas, o estado vira `adc_unavailable`. Sem temperatura conhecida a carga não fica ligada.
+
+`{"cmd":"device_status"}` publica `battery_temp_c`, `battery_ntc_mv`, `battery_thermal`, `charge_enabled` e `charge_current_ma`. Mudança de estado gera `body_event` na serial e na bridge. Os eventos de corte, falha e alerta são críticos, então seguem mesmo fora do modo montagem. O passo do NTC em `assembly_plan.json` continua lendo o GPIO16.
+
+### Calibrar e testar na bancada
+
+**Aviso:** bateria de lítio. Trabalhe em superfície não inflamável, com a célula à vista, sem curto, sem perfuração e sem carga acima de 300 mA. Pare se a célula inchar, esquentar demais, cheirar ou vazar. Não use soprador térmico nem chama. Não deixe a LiPo carregando sem supervisão.
+
+1. Confira o divisor desligado: 10 kΩ 1% entre 3,3 V e GPIO16, NTC entre GPIO16 e GND, 100 nF no nó. Meça o NTC a ~25 °C: cerca de 10 kΩ entre o fio amarelo e o GND.
+2. Ligue a placa e envie `{"cmd":"device_status"}`. Com a célula perto de 25 °C, `battery_ntc_mv` deve ficar perto de 1650 e `battery_temp_c` perto de 25. `charge_current_ma` deve ser 300.
+3. Compare com um termômetro encostado na célula, sem forçar o invólucro. Se o erro passar de ~2 °C, ajuste só `NTC_BETA` em `termico_ntc.h` (ainda PROVISÓRIO) e grave de novo.
+4. Suba a temperatura **devagar**, por exemplo com a mão ou um pano morno, alguns graus por vez. Em ≥ 38 °C deve aparecer `alert` e o rosto `unimpressed`, com a carga ainda ligada. Não passe de 42 °C no primeiro ensaio; se chegar lá, `cut_hot` deve cortar a carga e mostrar emergência.
+5. Deixe esfriar. A carga só volta abaixo de 36 °C. Não religue na faixa 36–42 °C.
+6. Frio: só com a célula em ambiente controlado, sem condensar água na placa. A ≤ 0 °C deve cortar; a volta exige mais de 5 °C.
+7. Falha: desconecte o fio amarelo (`fault_open`) e, em seguida, com a placa desligada, confira o curto do nó ao GND (`fault_short`). Nos dois casos a carga fica cortada.
+8. Com Wi-Fi ligado, repita o `device_status`. Se o ADC2 falhar, o estado deve ir a `adc_unavailable` e a carga deve permanecer cortada.
+
+O passo a passo do NTC na montagem guiada continua igual: GPIO16 entre 0,7 V e 2,7 V.
+
 ## Resultado da verificação
 
 Compilado com arduino-cli e esp32 3.3.10, sem erros nem avisos no nível padrão (`--warnings default`).
 
 | Variante | Flash | RAM estática |
 |---|---:|---:|
-| Sem `secrets.h`, padrão | 889.191 bytes (28%) | 48.988 bytes (14%) |
-| Sem `secrets.h`, servos | 890.867 bytes (28%) | 48.996 bytes (14%) |
-| Sem `secrets.h`, demonstração com rotação | 889.359 bytes (28%) | 48.996 bytes (14%) |
-| Com conexão configurada, padrão | 1.404.231 bytes (44%) | 72.804 bytes (21%) |
-| Com conexão, OTA, portal com senha e servos | 1.414.307 bytes (44%) | 72.820 bytes (21%) |
-| Com conexão, OTA, portal com senha, demonstração e rotação | 1.412.879 bytes (44%) | 72.812 bytes (21%) |
+| Sem `secrets.h`, padrão | 891.847 bytes (28%) | 48.988 bytes (14%) |
+| Sem `secrets.h`, servos | 893.483 bytes (28%) | 48.996 bytes (14%) |
+| Sem `secrets.h`, demonstração com rotação | 891.979 bytes (28%) | 48.996 bytes (14%) |
+| Com conexão configurada, padrão | 1.416.287 bytes (45%) | 72.780 bytes (22%) |
+| Com conexão, OTA, portal com senha e servos | 1.417.867 bytes (45%) | 72.796 bytes (22%) |
+| Com conexão, OTA, portal com senha, demonstração e rotação | 1.416.447 bytes (45%) | 72.788 bytes (22%) |
 
 - Testes host: 30.768 verificações, 0 falhas, nas versões com sanitizadores e otimizada.
 - Testes do Orbe-OS: 230 passaram.
 - Testes da bridge, incluindo o ciclo completo com dispositivo e bot simulados: 16 passaram, incluindo eventos do corpo.
 - Testes dos detectores de montagem e fiação: 63 verificações, 0 falhas.
+- Testes da proteção térmica: 46 verificações, 0 falhas.
 
 A compilação host com sanitizadores mostra avisos internos da biblioteca ArduinoJson.
-Não foi testado na placa física, em Wi-Fi real, nem com Cloudflare, xAI ou Grok Bot reais.
+Não foi testado na placa física, em Wi-Fi real, nem com Cloudflare, xAI ou Grok Bot reais. A leitura do GPIO16, o corte no AXP2101 e o comportamento do ADC2 com Wi-Fi ligado ainda dependem de ensaio na bancada.

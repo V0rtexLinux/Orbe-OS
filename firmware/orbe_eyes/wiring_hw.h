@@ -4,6 +4,7 @@
 #include <Wire.h>
 #include "driver/gpio.h"
 #include "wiring.h"
+#include "termico_hw.h"
 
 namespace wiring {
 
@@ -37,7 +38,9 @@ struct Board : Backend {
   }
   int readMilliVolts(int gpio) override {
     if (gpio != 16) return -1;
-    return (int)analogReadMilliVolts(gpio);
+    int mv = -1;
+    // Mesmo ADC2 do NTC: falha vira -1 para a fiação não aceitar leitura falsa.
+    return termico::hwReadMv(&mv) ? mv : -1;
   }
   bool i2cAck(uint8_t addr) override {
     Wire.beginTransmission(addr);
