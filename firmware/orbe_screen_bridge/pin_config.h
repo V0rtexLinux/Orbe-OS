@@ -26,3 +26,19 @@
 // Comunicacao serial USB-CDC com Raspberry Pi Zero 2 W (/dev/ttyACM0)
 #define SERIAL_BAUD 115200
 #define SERIAL_MAX_LINE 1024
+
+// Monitoramento termico da LiPo 602535 (fio amarelo NTC 10k, divisor 10k para 3V3 + 100 nF)
+// Header 8P Pino 8: GPIO16 (ADC2_CH5) - usar adc_oneshot_read com retry curto e mediana de 3 amostras a cada 5s
+#define NTC_ADC_GPIO 16
+#define NTC_R_PULLUP_OHM 10000.0f
+#define NTC_R0_OHM 10000.0f
+#define NTC_BETA 3950.0f
+#define NTC_VREF_V 3.3f
+#define NTC_TEMP_MIN_CUTOFF_C 0.0f
+#define NTC_TEMP_MIN_RESUME_C 5.0f
+#define NTC_TEMP_WARN_C 38.0f
+#define NTC_TEMP_CUTOFF_C 42.0f
+#define NTC_TEMP_RESUME_C 36.0f
+#define NTC_SAMPLES_MEDIAN 3
+#define NTC_POLL_INTERVAL_MS 5000
+#define AXP2101_I2C_ADDR 0x34

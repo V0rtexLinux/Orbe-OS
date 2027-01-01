@@ -98,3 +98,11 @@ Executar **na ordem exata** abaixo. Qualquer **REPROVADO** interrompe a energiza
 
 - **Ciclo 7 (`@Japa`):** todos os 4 achados de QA em `timer.py`, `calculadora.py`, `noticias.py` e `clima.py` foram corrigidos e cobertos por testes.
 - **Ciclos 8–12 (`@Japa`):** hardening completo de `gps.py`, `bt.sh`, `memory.py`, `cache.py`, `health.py`, `run.sh`, `core.py`, `screen_serial.py`, `grok_bot.py`, `main.py` e `camera.py` validado com **45/45 testes sem warnings**.
+
+## Variações Modulares do Orbe (`app/modules/perfis.py` + `mecanica/variacoes/`)
+
+Validado em QA (2026-12-24 — **221/221 testes OK** em `9,986 s`, zero warnings):
+- **Orbe Relógio (`orbe_relogio.scad` / perfil `relogio`):** somente Waveshare SKU 31261 (ESP32-S3 + AXP2101, sem Pi Zero 2 W), LiPo 1S `500–600 mAh` com PCM + NTC, carga limitada a **≤ 300 mA (`≤ 0,6C`)**, PTC `1,1 A`, parede traseira rígida `1,8 mm`, folga livre `≥ 0,5 mm` e teto térmico **`38 °C`** na face da pele.
+- **Orbe Dock de Mesa (`orbe_dock_mesa.scad` / perfil `dock`):** base passiva a `25°` para o Pingente completo, passagem USB-C `5 V / 3 A` (`14,5 × 8,5 mm`, cabo `20–22 AWG`), 6 fendas de ventilação atrás do Pi/IP5306 e modo `estudo` (tela sempre ligada, teto `65 °C`).
+- **Orbe Clip Magnético Blindado (`orbe_clip.scad` / perfil `clip`):** base 1:1 da `carcaca_parte1.stl` + 2 ímãs N52 `Ø 12 × 3 mm` + contraplaca destacável, **chapa de aço carbono `0,5 mm`** + espaçador rígido (`9,0 mm` até a LiPo, `> 12 mm` até IMU/speaker), LiPo fina `≤ 5,5 mm` com carga `≤ 1C` (ou célula `≥ 2C`).
+- **Checklist pré-energização (variações):** (1) conferir polaridade do conector `MX1.25 2P` no multímetro antes de plugar no AXP2101 (Relógio); (2) confirmar zero compressão na LiPo (`≥ 0,5 mm` livre); (3) validar temperatura `< 38 °C` após 30 min de carga no pulso `(AGUARDA: teste físico em bancada)`; (4) confirmar que os ímãs N52 com chapa `0,5 mm` não degradam áudio/IMU/GPS `(AGUARDA: teste físico em bancada)`.

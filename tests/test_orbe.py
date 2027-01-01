@@ -4416,5 +4416,398 @@ class TestCiclo155WebSetupUrlAndSecretValidation(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+
+class TestSimulatorMode(unittest.TestCase):
+    def test_is_simulator_mode_flags_and_env(self):
+        import sim
+        self.assertTrue(sim.is_simulator_mode(argv=["--sim"], env={}))
+        self.assertTrue(sim.is_simulator_mode(argv=[], env={"ORBE_SIM": "1"}))
+        self.assertFalse(sim.is_simulator_mode(argv=["--no-sim"], env={}))
+        self.assertFalse(sim.is_simulator_mode(argv=[], env={"ORBE_SIM": "0"}))
+
+    def test_sim_screen_commands_events_and_emergency_guard(self):
+        import sim
+        sc = sim.SimScreen({})
+        res = sc.set_state("thinking")
+        self.assertTrue(res.get("ok"))
+        self.assertEqual(sc.last_state, "thinking")
+        sc.emit_emergency()
+        ev = sc.poll_event(timeout=0.1)
+        self.assertEqual(ev, {"event": "emergency", "gpio": 18})
+        self.assertTrue(sc.fallback.emergency_active)
+        sc.emit_touch("tap")
+        ev2 = sc.poll_event(timeout=0.1)
+        self.assertEqual(ev2, {"event": "touch", "action": "tap"})
+        self.assertEqual(sc.last_state, "emergency")
+        sc.send("text", {"title": "OK", "text": "Teste"})
+        self.assertFalse(sc.fallback.emergency_active)
+        self.assertIn("Teste", sc.overlay_text)
+
+    def test_imports_succeed_without_termios_on_windows(self):
+        app_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "app"))
+        code = (
+            "import sys; sys.modules['termios'] = None; "
+            f"sys.path.insert(0, {app_dir!r}); "
+            "import screen_serial, sim, main; "
+            "assert screen_serial.termios is None; "
+            "assert screen_serial.ScreenSerial({})._open() is False"
+        )
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=10)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_natural_xai_tts_for_physical_and_simulator(self):
+        import core
+        import sim
+
+        fake_wav = b"RIFF" + (b"\x00" * 64)
+        captured = {}
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                return fake_wav
+
+        def _fake_urlopen(req, timeout=25):
+            captured["url"] = req.full_url
+            captured["auth"] = req.get_header("Authorization")
+            captured["ua"] = req.get_header("User-agent")
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            return _FakeResp()
+
+        cfg = {"xai_api_key": "xai-test-key", "xai_tts_voice": "eve", "xai_tts_language": "pt-BR"}
+        with unittest.mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            wav_path = core.synthesize_xai_tts("Olá mundo!", cfg, codec="wav")
+            self.assertIsNotNone(wav_path)
+            self.assertTrue(wav_path.endswith(".wav"))
+            self.assertTrue(os.path.exists(wav_path))
+            os.remove(wav_path)
+
+        self.assertEqual(captured["url"], "https://api.x.ai/v1/tts")
+        self.assertEqual(captured["auth"], "Bearer xai-test-key")
+        self.assertEqual(captured["ua"], "Orbe-OS/1.0")
+        self.assertEqual(captured["body"]["voice_id"], "eve")
+        self.assertEqual(captured["body"]["language"], "pt-BR")
+        self.assertEqual(captured["body"]["output_format"]["codec"], "wav")
+
+        # SimVoice usa synthesize_xai_tts quando online e toca o WAV
+        played = []
+        sv = sim.SimVoice(cfg=cfg)
+        with unittest.mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen), \
+             unittest.mock.patch.object(sv, "_play_wav", side_effect=lambda p: (played.append(p), os.remove(p), True)[2]):
+            sv.say("Teste de voz natural")
+            sv.wait()
+        self.assertEqual(len(played), 1)
+
+        # Offline no SimVoice: tenta Piper antes de System.Speech
+        played_off = []
+        with unittest.mock.patch.object(sv, "_piper_offline", return_value="/tmp/fake_piper.wav") as mock_piper, \
+             unittest.mock.patch.object(sv, "_play_wav", side_effect=lambda p: (played_off.append(p), True)[1]):
+            sv.say("Teste offline piper", offline=True)
+            sv.wait()
+        mock_piper.assert_called_once()
+        self.assertEqual(played_off, ["/tmp/fake_piper.wav"])
+
+    def test_default_cfg_path_falls_back_to_local_app_config(self):
+        import core
+        expected_local = os.path.join(os.path.dirname(os.path.abspath(core.__file__)), "config.json")
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("PINGENTE_CONFIG", None)
+            with unittest.mock.patch("os.path.exists", return_value=False):
+                self.assertEqual(core._default_cfg_path(), expected_local)
+            with unittest.mock.patch("os.path.exists", side_effect=lambda p: p == "/opt/pingente/config.json"):
+                self.assertEqual(core._default_cfg_path(), "/opt/pingente/config.json")
+        with unittest.mock.patch.dict(os.environ, {"PINGENTE_CONFIG": "/custom/cfg.json"}):
+            self.assertEqual(core._default_cfg_path(), "/custom/cfg.json")
+
+    def test_sim_cpp_native_files_present(self):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        for rel in ("sim/orbe_eyes_native.cpp", "sim/build_windows.bat", "sim/build_linux.sh"):
+            self.assertTrue(os.path.isfile(os.path.join(repo_root, rel)), rel)
+
+
+
+class TestMemoriaEpisodica(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.db_path = os.path.join(self.tmp.name, "ep.db")
+        self.ctx = __import__('types').SimpleNamespace(
+            cfg={"memoria_episodica_db": self.db_path},
+            state={"perfil_hardware": "dock", "modo_operacional": "foco"},
+        )
+        from modules import memoria_episodica
+        self.tools = {t["name"]: t["run"] for t in memoria_episodica.register(self.ctx)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_registrar_e_buscar_episodio(self):
+        res = self.tools["registrar_episodio"](
+            titulo="Prova de Física",
+            conteudo="Revisar leis de Newton e cinemática",
+            categoria="prova",
+            tags="escola fisica",
+            prioridade="alta",
+        )
+        self.assertIn("Episódio #1 salvo", res)
+        busca = self.tools["buscar_memoria_episodica"](consulta="Newton cinemática")
+        self.assertIn("Prova de Física", busca)
+
+    def test_lembrete_proativo_respeita_modo_foco(self):
+        self.tools["registrar_episodio"](
+            titulo="Lembrete casual",
+            conteudo="Ver vídeo depois",
+            categoria="geral",
+            lembrar_em="2026-01-01T10:00:00+00:00",
+            prioridade="baixa",
+        )
+        self.tools["registrar_episodio"](
+            titulo="Prova de Matemática",
+            conteudo="Trazer régua e calculadora",
+            categoria="prova",
+            lembrar_em="2026-01-01T10:00:00+00:00",
+            prioridade="alta",
+        )
+        out = self.tools["verificar_lembretes_proativos"](agora_epoch=1800000000)
+        self.assertIn("Prova de Matemática", out)
+        self.assertNotIn("Lembrete casual", out)
+        # Já notificado não repete
+        out2 = self.tools["verificar_lembretes_proativos"](agora_epoch=1800000000)
+        self.assertIn("Sem lembretes proativos pendentes", out2)
+
+
+class TestOrbeVivo(unittest.TestCase):
+    def test_detector_imu_gestos_e_modo_seguro(self):
+        from modules.orbe_vivo import DetectorIMUGestos
+        det = DetectorIMUGestos()
+        # Leitura inválida (NaN) -> modo seguro
+        inval = det.processar_amostra(float("nan"), 0, 1, 0, 0, 0, ts=1.0)
+        self.assertFalse(inval["ok"])
+        self.assertEqual(inval["erro"], "imu_leitura_invalida")
+
+        # Double tap na carcaça
+        r1 = det.processar_amostra(2.5, 0, 0, 0, 0, 0, ts=2.0)
+        self.assertIsNone(r1["gesto"])
+        r2 = det.processar_amostra(2.6, 0, 0, 0, 0, 0, ts=2.2)
+        self.assertEqual(r2["gesto"], "double_tap")
+        self.assertEqual(r2["acao"], "silenciar_audio")
+
+        # Giro de pulso após cooldown
+        r3 = det.processar_amostra(0, 0, 1.0, 260.0, 0, 0, ts=3.5)
+        self.assertEqual(r3["gesto"], "wrist_flick")
+        self.assertEqual(r3["acao"], "gravar_nota_rapida")
+
+        # Repouso na mesa (3 ticks) -> modo foco
+        for i in range(3):
+            rr = det.processar_amostra(0, 0, 1.0, 0, 0, 0, ts=5.0 + i * 0.2)
+        self.assertEqual(rr["gesto"], "dock_rest")
+        self.assertEqual(rr["modo"], "foco")
+
+        # Levantar da mesa -> modo conversa
+        rp = det.processar_amostra(0.3, 0.2, 1.1, 60.0, 0, 0, ts=6.0)
+        self.assertEqual(rp["gesto"], "pick_up")
+        self.assertEqual(rp["modo"], "conversa")
+
+    def test_expressao_olhos_audio(self):
+        from modules.orbe_vivo import calcular_expressao_audio
+        f = calcular_expressao_audio(0.6, direcao_som_graus=45.0, estado="calmo", t_s=1.0)
+        self.assertEqual(f["cor"], "#FFFFFF")
+        self.assertEqual(f["expressao"], "falando")
+        self.assertGreater(f["olhar_x_px"], 0)
+        self.assertFalse(f["piscando"])
+
+        pisc = calcular_expressao_audio(0.0, direcao_som_graus=0.0, estado="calmo", t_s=3.7)
+        self.assertTrue(pisc["piscando"])
+        self.assertAlmostEqual(pisc["abertura"], 0.08)
+
+
+class TestPluginsHotSwap(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ctx = __import__('types').SimpleNamespace(cfg={"plugins_dir": self.tmp.name}, state={})
+        from modules import plugins_hotswap
+        self.tools = {t["name"]: t["run"] for t in plugins_hotswap.register(self.ctx)}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_sandbox_bloqueia_import_proibido(self):
+        malicioso = os.path.join(self.tmp.name, "bad_skill.py")
+        with open(malicioso, "w", encoding="utf-8") as fh:
+            fh.write("import subprocess\ndef run(args): return 'nope'\n")
+        res = self.tools["carregar_plugin"](nome="bad_skill")
+        self.assertIn("bloqueado pela sandbox", res)
+
+    def test_carregar_executar_e_descarregar_plugin_seguro(self):
+        seguro = os.path.join(self.tmp.name, "saudacao.py")
+        with open(seguro, "w", encoding="utf-8") as fh:
+            fh.write(
+                "DESCRIPTION = 'Saudação simples'\n"
+                "PERMISSIONS = ['comunicacao']\n"
+                "def run(args):\n"
+                "    return f\"Oi, {args.get('nome', 'Orbe')}!\"\n"
+            )
+        r_load = self.tools["carregar_plugin"](nome="saudacao")
+        self.assertIn("carregado", r_load)
+        # Sem confirmação deve bloquear permissão sensível
+        r_block = self.tools["executar_plugin"](nome="saudacao", args={"nome": "Hero"}, confirmado=False)
+        self.assertIn("confirmação obrigatória", r_block)
+        # Com confirmação executa
+        r_ok = self.tools["executar_plugin"](nome="saudacao", args={"nome": "Hero"}, confirmado=True)
+        self.assertEqual(r_ok, "Oi, Hero!")
+        # Descarregar
+        r_unload = self.tools["descarregar_plugin"](nome="saudacao")
+        self.assertIn("descarregado", r_unload)
+
+
+
+
+class TestTermicoNTC(unittest.TestCase):
+    def test_25c_meio_divisor_e_mediana(self):
+        from modules.termico_ntc import MonitorTermicoNTC
+        m = MonitorTermicoNTC()
+        # Pico espúrio (3.29 V) filtrado pela mediana de 3 amostras
+        r = m.avaliar_amostras_tensao([1.65, 3.29, 1.65])
+        self.assertEqual(r.estado, "ok")
+        self.assertAlmostEqual(r.temperatura_c, 25.0, delta=0.2)
+
+    def test_corte_quente_frio_e_histerese(self):
+        from modules.termico_ntc import MonitorTermicoNTC
+        m = MonitorTermicoNTC()
+        # >= 42 C (V = 1.00 V) -> corta carga
+        self.assertTrue(m.avaliar_tensao(1.00).cortar_carga)
+        # ~37 C (V = 1.25 V) -> mantem cortado ate baixar de 36 C
+        self.assertTrue(m.avaliar_tensao(1.25).cortar_carga)
+        # 25 C -> libera
+        self.assertFalse(m.avaliar_tensao(1.65).cortar_carga)
+        # <= 0 C (V = 2.60 V) -> corta carga no frio
+        self.assertTrue(m.avaliar_tensao(2.60).cortar_carga)
+
+    def test_failsafe_sensor_aberto_e_curto(self):
+        from modules.termico_ntc import MonitorTermicoNTC
+        m = MonitorTermicoNTC()
+        self.assertTrue(m.avaliar_tensao(3.20).cortar_carga)
+        self.assertEqual(m.ultima_leitura.estado, "falha_sensor")
+        self.assertTrue(m.avaliar_tensao(0.10).cortar_carga)
+        self.assertEqual(m.ultima_leitura.estado, "falha_sensor")
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestComunicacaoGrokBot(unittest.TestCase):
+    def _make_ctx(self, webhook_url="https://bot.example/hook", secret="sec123"):
+        from types import SimpleNamespace
+        events = []
+        cfg = {
+            "grok_bot": {"webhook_url": webhook_url, "webhook_secret": secret, "timeout": 10},
+            "offline": {"piper_exe": "/nao/existe", "piper_model": "/nao/existe.onnx"},
+        }
+        return SimpleNamespace(cfg=cfg, screen=lambda s, d=None: events.append((s, d))), events
+
+    def test_telefonar_requires_confirmation_and_valid_e164(self):
+        from modules import comunicacao
+        ctx, _ = self._make_ctx()
+        funcs = {t["name"]: t["run"] for t in comunicacao.register(ctx)}
+        self.assertIn("E.164", funcs["telefonar_com_piper"]("11999999999", "Oi"))
+        with unittest.mock.patch("requests.post") as mock_post:
+            res = funcs["telefonar_com_piper"]("+5511999999999", "Confirmar estoque")
+            self.assertIn("Confirmação necessária", res)
+            mock_post.assert_not_called()
+
+    def test_telefonar_dispatches_with_piper_when_confirmed(self):
+        from modules import comunicacao
+        ctx, events = self._make_ctx()
+        funcs = {t["name"]: t["run"] for t in comunicacao.register(ctx)}
+        fake_resp = unittest.mock.MagicMock(status_code=200)
+        fake_resp.__enter__.return_value = fake_resp
+        with unittest.mock.patch("requests.post", return_value=fake_resp) as mock_post:
+            res = funcs["telefonar_com_piper"]("+5511999999999", "Cotar peças", usar_piper=True, confirmado=True)
+            self.assertIn("enviada ao Grok Bot", res)
+            mock_post.assert_called_once()
+            _, kwargs = mock_post.call_args
+            self.assertEqual(kwargs["json"]["action"], "phone_call")
+            self.assertEqual(kwargs["json"]["voice_engine"], "piper")
+            self.assertFalse(kwargs["allow_redirects"])
+        self.assertEqual(events, [("status", {"texto": "Ligando +5511999999999"})])
+
+    def test_entrar_chamada_video_validates_host_and_requires_confirmation(self):
+        from modules import comunicacao
+        ctx, events = self._make_ctx()
+        funcs = {t["name"]: t["run"] for t in comunicacao.register(ctx)}
+        self.assertIn("inválida", funcs["entrar_chamada_video"]("http://meet.google.com/abc"))
+        self.assertIn("inválida", funcs["entrar_chamada_video"]("https://evil.example/room"))
+        with unittest.mock.patch("requests.post") as mock_post:
+            res = funcs["entrar_chamada_video"]("https://meet.google.com/abc-defg-hij")
+            self.assertIn("Confirmação necessária", res)
+            mock_post.assert_not_called()
+        fake_resp = unittest.mock.MagicMock(status_code=200)
+        fake_resp.__enter__.return_value = fake_resp
+        with unittest.mock.patch("requests.post", return_value=fake_resp) as mock_post:
+            res = funcs["entrar_chamada_video"]("https://meet.google.com/abc-defg-hij", instrucoes="Anotar pauta", confirmado=True)
+            self.assertIn("solicitada via Grok Bot", res)
+            _, kwargs = mock_post.call_args
+            self.assertEqual(kwargs["json"]["action"], "join_meeting")
+            self.assertEqual(kwargs["json"]["url"], "https://meet.google.com/abc-defg-hij")
+        self.assertEqual(events, [("status", {"texto": "Em chamada de vídeo"})])
+
+    def test_acao_grok_bot_email_gate_and_dispatch(self):
+        from modules import comunicacao
+        ctx, _ = self._make_ctx()
+        funcs = {t["name"]: t["run"] for t in comunicacao.register(ctx)}
+        self.assertIn("Ação inválida", funcs["acao_grok_bot"]("apagar_tudo", "x"))
+        with unittest.mock.patch("requests.post") as mock_post:
+            res = funcs["acao_grok_bot"]("email", "Enviar orçamento")
+            self.assertIn("Confirmação necessária", res)
+            mock_post.assert_not_called()
+        fake_resp = unittest.mock.MagicMock(status_code=200)
+        fake_resp.__enter__.return_value = fake_resp
+        with unittest.mock.patch("requests.post", return_value=fake_resp) as mock_post:
+            res = funcs["acao_grok_bot"]("rotina", "Checar estoque às 10h")
+            self.assertIn("sucesso", res)
+            mock_post.assert_called_once()
+
+
+class TestPerfisVariacoes(unittest.TestCase):
+    def _make_ctx(self, cfg=None):
+        return SimpleNamespace(
+            cfg=cfg if cfg is not None else {"perfil_hardware": "pingente"},
+            state={"modo": "normal", "materia": ""},
+        )
+
+    def test_perfil_relogio_limites_pele_e_bateria(self):
+        from modules import perfis
+        ctx = self._make_ctx()
+        funcs = {t["name"]: t["run"] for t in perfis.register(ctx)}
+        res = funcs["definir_perfil_orbe"]("relógio")
+        self.assertIn("Orbe Relógio", res)
+        self.assertEqual(ctx.state["perfil_hardware"], "relogio")
+        self.assertEqual(ctx.state["modo"], "relogio")
+        self.assertEqual(ctx.state["perfil_config"]["plataforma"], "esp32_s3_sku31261")
+        self.assertLessEqual(ctx.state["perfil_config"]["temp_max_c"], 38.0)
+        self.assertLessEqual(ctx.state["perfil_config"]["carga_max_ma"], 300)
+        self.assertTrue(ctx.state["perfil_config"]["wake_por_gesto"])
+        self.assertEqual(ctx.state["perfil_config"]["olhos_cor"], "#FFFFFF")
+
+    def test_perfil_dock_ativa_modo_estudo_e_tela_always_on(self):
+        from modules import perfis
+        ctx = self._make_ctx()
+        funcs = {t["name"]: t["run"] for t in perfis.register(ctx)}
+        res = funcs["definir_perfil_orbe"]("dock", materia="Física\nModerna")
+        self.assertIn("Orbe Dock de Mesa", res)
+        self.assertIn("sempre ligada", res)
+        self.assertEqual(ctx.state["perfil_hardware"], "dock")
+        self.assertEqual(ctx.state["modo"], "estudo")
+        self.assertEqual(ctx.state["materia"], "Física Moderna")
+        self.assertEqual(ctx.state["perfil_config"]["timeout_tela_s"], 0)
+
+    def test_perfil_invalido_e_obter_padrao(self):
+        from modules import perfis
+        ctx = self._make_ctx(cfg={"perfil_hardware": "clip"})
+        funcs = {t["name"]: t["run"] for t in perfis.register(ctx)}
+        self.assertIn("Perfil inválido", funcs["definir_perfil_orbe"]("submarino"))
+        atual = funcs["obter_perfil_orbe"]()
+        self.assertIn("Orbe Clip", atual)
+        self.assertIn("1000 mA", atual)

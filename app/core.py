@@ -1,3 +1,4 @@
+import urllib.error, urllib.request
 import threading
 """Núcleo do Pingente IA: config, áudio, voz (TTS), STT, LLM com ferramentas, GPS."""
 import asyncio, unicodedata, datetime, importlib.util, glob, json, math, os, queue, re, shutil, signal, socket, struct, subprocess, tempfile, threading, time, wave
@@ -6,14 +7,24 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import requests
 from screen_serial import ScreenSerial
 
-CFG_PATH = os.environ.get("PINGENTE_CONFIG", "/opt/pingente/config.json")
+def _default_cfg_path():
+    env = os.environ.get("PINGENTE_CONFIG")
+    if env:
+        return env
+    pi_cfg = "/opt/pingente/config.json"
+    if os.path.exists(pi_cfg):
+        return pi_cfg
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+
+
+CFG_PATH = _default_cfg_path()
 DEFAULT = {
     "stt": {"base_url": "https://api.groq.com/openai/v1", "api_key": "", "model": "whisper-large-v3-turbo", "language": "pt"},
     "llm": {"base_url": "https://api.x.ai/v1", "api_key": "", "model": "grok-3-mini"},
     "vision": {"base_url": "https://api.x.ai/v1", "api_key": "", "model": "grok-2-vision-1212"},
     "grok_bot": {"webhook_url": "", "webhook_secret": "", "timeout": 15},
     "screen": {"devices": ["/dev/ttyACM0", "/dev/ttyUSB0"], "timeout": 2.0},
-    "tts_voice": "pt-BR-FranciscaNeural", "button_gpio": 17, "led_gpio": 27, "bt_mac": "", "gps": True,
+    "tts_voice": "pt-BR-FranciscaNeural", "xai_tts_voice": "eve", "xai_tts_language": "pt-BR", "button_gpio": 17, "led_gpio": 27, "bt_mac": "", "gps": True,
     "home": {"lat": -15.7939, "lon": -47.8828, "cidade": "Brasília"},
     "places": {},
     "modo": "auto",
@@ -58,9 +69,9 @@ def load_cfg():
         if not cfg[sec].get("api_key"):
             base = (cfg[sec].get("base_url") or "").lower()
             if "api.x.ai" in base:
-                cfg[sec]["api_key"] = os.environ.get("XAI_API_KEY", "")
+                cfg[sec]["api_key"] = cfg.get("xai_api_key") or os.environ.get("XAI_API_KEY", "")
             else:
-                cfg[sec]["api_key"] = os.environ.get("GROQ_API_KEY", "")
+                cfg[sec]["api_key"] = cfg.get("groq_api_key") or os.environ.get("GROQ_API_KEY", "")
     gb = cfg.setdefault("grok_bot", {})
     if not gb.get("webhook_url"):
         gb["webhook_url"] = os.environ.get("GROK_BOT_WEBHOOK_URL", "")
@@ -179,6 +190,56 @@ def _valid_coords(lat, lon):
     return la, lo
 
 
+def synthesize_xai_tts(text, cfg, codec="wav", timeout=25):
+    """Sintetiza voz natural via API xAI TTS (POST /v1/tts). Retorna path temporário ou None."""
+    msg = clean(text)
+    if not msg:
+        return None
+    key = ((cfg or {}).get("xai_api_key") or os.environ.get("XAI_API_KEY") or "").strip()
+    if not key:
+        return None
+    voice_id = str((cfg or {}).get("xai_tts_voice") or "eve").strip().lower()
+    language = str((cfg or {}).get("xai_tts_language") or "pt-BR").strip() or "auto"
+    url = str((cfg or {}).get("xai_tts_url") or "https://api.x.ai/v1/tts").strip()
+    ext = ".wav" if codec == "wav" else ".mp3"
+    payload = json.dumps({
+        "text": msg[:15000],
+        "voice_id": voice_id,
+        "language": language,
+        "output_format": {"codec": codec, "sample_rate": 24000},
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "Accept": "audio/wav" if codec == "wav" else "audio/mpeg",
+            "User-Agent": "Orbe-OS/1.0",
+        },
+        method="POST",
+    )
+    path = _mktemp_0600(ext)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+        if data and len(data) > 44:
+            with open(path, "wb") as f:
+                f.write(data)
+            return path
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8", errors="replace").strip()[:300]
+        except Exception:
+            pass
+        print(f"xAI TTS falhou (HTTP {e.code} {e.reason}): {body}")
+    except Exception as e:
+        print("xAI TTS falhou, usando fallback:", e)
+    _safe_remove(path)
+    return None
+
+
 class Voice:
     """Fila de fala: sintetiza a próxima frase enquanto toca a atual."""
     def __init__(self, cfg):
@@ -288,7 +349,9 @@ class Voice:
             try:
                 if gen == self.gen:
                     path = None
-                    if not offline and edge_tts:
+                    if not offline:
+                        path = synthesize_xai_tts(text, self.cfg, codec="wav")
+                    if path is None and not offline and edge_tts:
                         try:
                             path = _mktemp_0600(".mp3")
                             asyncio.run(edge_tts.Communicate(text, self.voice).save(path))

@@ -6,16 +6,19 @@ import requests
 import core
 import health
 import memory
+import sim
 import web_setup
 
 
 def main():
     cfg = core.load_cfg()
-    screen = core.ScreenSerial(cfg)
+    sim_mode = sim.is_simulator_mode()
+    screen = sim.SimScreen(cfg) if sim_mode else core.ScreenSerial(cfg)
     if not cfg["llm"]["api_key"]:
-        print("AVISO: falta api_key em /opt/pingente/config.json (ou XAI_API_KEY / GROQ_API_KEY)")
-    voice = core.Voice(cfg)
-    core.connect_bt(cfg)
+        print(f"AVISO: falta api_key em {core.CFG_PATH} (ou XAI_API_KEY / GROQ_API_KEY)")
+    voice = sim.SimVoice(cfg) if sim_mode else core.Voice(cfg)
+    if not sim_mode:
+        core.connect_bt(cfg)
     state = {"modo": "normal", "materia": "", "traducao": "", "last_reply": ""}
     mem = memory.OrbeMemory(cfg.get("memory_path"))
     ctx = SimpleNamespace(cfg=cfg, say=voice.say, beep=voice.beep, state=state,
@@ -110,7 +113,38 @@ def main():
     threading.Thread(target=health.watch_health, args=(cfg, on_health_alert, stop_event), daemon=True).start()
     web_setup.start_background(cfg, screen=screen, memory=mem)
     voice.say("Pingente pronto.")
+    def process_text(texto):
+        with busy:
+            try:
+                offline = core.want_offline(cfg)
+                screen.set_state("thinking")
+                try:
+                    reply = agent.ask_offline(texto) if offline else agent.ask(texto)
+                except requests.exceptions.RequestException:
+                    if offline or cfg.get("modo", "auto") == "online":
+                        raise
+                    offline = True
+                    reply = agent.ask_offline(texto)
+                state["last_reply"] = reply
+                mem.add_turn(texto, reply)
+                screen.set_online(not offline)
+                screen.set_state("speaking")
+                print("IA:", reply)
+                voice.say(reply, offline)
+                if hasattr(voice, "wait"):
+                    voice.wait()
+            except Exception as e:
+                print("erro:", e)
+                screen.set_state("error")
+                voice.say("Deu um erro, tente de novo.", True)
+            finally:
+                screen.set_state("idle")
+
     try:
+        if sim_mode:
+            print("Modo simulador desktop ativado (fora do Raspberry Pi). Abrindo janela nativa...")
+            sim.run_sim_window(screen, voice, process_text, stop_event)
+            return
         if "--teclado" in sys.argv:
             while not stop_event.is_set():
                 try:

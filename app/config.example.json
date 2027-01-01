@@ -16,6 +16,8 @@
     "model": "grok-2-vision-1212"
   },
   "tts_voice": "pt-BR-FranciscaNeural",
+  "xai_tts_voice": "eve",
+  "xai_tts_language": "pt-BR",
   "button_gpio": 17,
   "led_gpio": 27,
   "bt_mac": "",
@@ -72,5 +74,6 @@
     "port": 8081
   },
   "memory_path": "/opt/pingente/memory.json",
-  "timezone": "America/Sao_Paulo"
+  "timezone": "America/Sao_Paulo",
+  "perfil_hardware": "pingente"
 }

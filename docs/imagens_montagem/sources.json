@@ -1,0 +1,22 @@
+{
+  "02_lipo_1s_3v7.jpg": {
+    "page": "https://commons.wikimedia.org/wiki/File%3A3.7V_1000mAh_Li-Polymer_Battery_%28rotated%29.jpg",
+    "img_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c1/3.7V_1000mAh_Li-Polymer_Battery_%28rotated%29.jpg/1280px-3.7V_1000mAh_Li-Polymer_Battery_%28rotated%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail"
+  },
+  "04_multimetro_digital.jpg": {
+    "page": "https://commons.wikimedia.org/wiki/File%3ABlue_digital_multimeter.jpg",
+    "img_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3c/Blue_digital_multimeter.jpg/1280px-Blue_digital_multimeter.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail"
+  },
+  "05_fita_kapton.jpg": {
+    "page": "https://commons.wikimedia.org/wiki/File%3AKapton_tapes%2C_three_rolls_of_different_widths.jpg",
+    "img_url": "https://upload.wikimedia.org/wikipedia/commons/0/05/Kapton_tapes%2C_three_rolls_of_different_widths.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled"
+  },
+  "01_waveshare_sku31261.jpg": {
+    "page": "https://www.waveshare.com/esp32-s3-touch-amoled-1.75.htm",
+    "img_url": "https://www.waveshare.com/media/catalog/product/cache/1/image/800x800/9df78eab33525d08d6e5fb8d27136e95/e/s/esp32-s3-touch-amoled-1.75-1.jpg"
+  },
+  "03_pogo_pins_magneticos.jpg": {
+    "page": "https://www.adafruit.com/product/5470",
+    "img_url": "https://cdn-shop.adafruit.com/970x728/5470-00.jpg"
+  }
+}

@@ -1,0 +1,83 @@
+{
+  "name": "Plano de montagem elétrica do Orbe (placa Waveshare ESP32-S3-Touch-AMOLED-1.75)",
+  "fonte": [
+    "docs/guia_montagem_eletrica.md",
+    "docs/pinagem_waveshare_amoled_175.md",
+    "docs/eletrica_variacoes.md",
+    "docs/guia_montagem_carcaca.md",
+    "firmware/orbe_eyes/README.md"
+  ],
+  "seguranca": "A detecção só funciona com a placa ligada. Prefira alimentar somente pela bateria, sem USB/PC, e mantenha o ferro longe dos pinos da placa. O melhor continua sendo soldar desligado, ligar e deixar o Orbe confirmar.",
+  "passos": [
+    {
+      "step": 1,
+      "id": "bateria",
+      "part": "LiPo 602535",
+      "pin": "conector da bateria",
+      "board": "conector de bateria do AXP2101",
+      "detect": "AXP2101: bateria presente",
+      "next": "Agora o fio amarelo do NTC da bateria no GPIO16."
+    },
+    {
+      "step": 2,
+      "id": "ntc",
+      "part": "NTC 10k da LiPo 602535",
+      "pin": "fio amarelo",
+      "board": "GPIO16 (header pino 8)",
+      "detect": "ADC do GPIO16 entre 0,7 V e 2,7 V",
+      "next": "Agora o botão de emergência entre o GPIO18 e o GND."
+    },
+    {
+      "step": 3,
+      "id": "emergencia",
+      "part": "Botão de emergência",
+      "pin": "terminal do botão",
+      "board": "GPIO18 (header pino 7) e GND",
+      "detect": "GPIO18 com pull-up lê LOW ao apertar",
+      "next": "Agora o SDA do driver de servo PCA9685 no GPIO15."
+    },
+    {
+      "step": 4,
+      "id": "pca_sda",
+      "part": "PCA9685 (servos, opcional)",
+      "pin": "SDA",
+      "board": "GPIO15",
+      "detect": "pull-ups do módulo; confirmado junto com SCL",
+      "provisional": true,
+      "optional": true,
+      "next": "Agora o SCL do driver de servo no GPIO14."
+    },
+    {
+      "step": 5,
+      "id": "pca_scl",
+      "part": "PCA9685 (servos, opcional)",
+      "pin": "SCL",
+      "board": "GPIO14",
+      "detect": "ACK I2C em 0x41",
+      "provisional": true,
+      "optional": true,
+      "next": "Agora GND e VCC do PCA9685; servos em fonte externa de 5 V."
+    },
+    {
+      "step": 6,
+      "id": "pca_gnd",
+      "part": "PCA9685 (servos, opcional)",
+      "pin": "GND",
+      "board": "GND",
+      "detect": "inferido pelo ACK em 0x41 (PROVISÓRIO)",
+      "provisional": true,
+      "optional": true,
+      "next": "Agora coloque o Orbe no dock para testar os pinos pogo."
+    },
+    {
+      "step": 7,
+      "id": "dock",
+      "part": "Dock pogo",
+      "pin": "P1 +5V / P2 GND",
+      "board": "VBUS/GND do AXP2101 via SS14",
+      "detect": "AXP2101: VBUS presente",
+      "next": "Montagem elétrica da placa concluída."
+    }
+  ],
+  "nota": "Ligações do Pi Zero 2 W (LED GPIO27, PTT GPIO17 do Pi, GPS) não passam pelos pinos da Waveshare e não são detectáveis por esta placa."
+}

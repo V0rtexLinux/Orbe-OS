@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+<rect width="1920" height="1080" fill="#05070B"/>
+<circle cx="960" cy="510" r="320" fill="#0B0F17" stroke="#2D3B52" stroke-width="14"/>
+<circle cx="960" cy="510" r="295" fill="#000000" stroke="#1E293B" stroke-width="4"/>
+<rect x="795" y="410" width="115" height="135" rx="57" fill="#38BDF8"/>
+<rect x="1010" y="410" width="115" height="135" rx="57" fill="#38BDF8"/>
+<rect x="855" y="622.0" width="16" height="26" rx="8" fill="#67E8F9"/>
+<rect x="889" y="607.0" width="16" height="56" rx="8" fill="#67E8F9"/>
+<rect x="923" y="592.0" width="16" height="86" rx="8" fill="#67E8F9"/>
+<rect x="957" y="604.0" width="16" height="62" rx="8" fill="#67E8F9"/>
+<rect x="991" y="588.0" width="16" height="94" rx="8" fill="#67E8F9"/>
+<rect x="1025" y="611.0" width="16" height="48" rx="8" fill="#67E8F9"/>
+<rect x="1059" y="620.0" width="16" height="30" rx="8" fill="#67E8F9"/>
+<text x="960" y="930" fill="#FFFFFF" font-family="DejaVu Sans, Arial, sans-serif" font-size="34" font-weight="bold" text-anchor="middle">VOZ PIPER + CHAMADAS + GROK BOT</text>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+<rect width="1920" height="1080" fill="#05070B"/>
+<circle cx="960" cy="510" r="320" fill="#0B0F17" stroke="#2D3B52" stroke-width="14"/>
+<circle cx="960" cy="510" r="295" fill="#000000" stroke="#1E293B" stroke-width="4"/>
+<path d="M775,525 Q845,425 915,525" fill="none" stroke="#38BDF8" stroke-width="28" stroke-linecap="round"/>
+<path d="M1005,525 Q1075,425 1145,525" fill="none" stroke="#38BDF8" stroke-width="28" stroke-linecap="round"/>
+<text x="960" y="930" fill="#FFFFFF" font-family="DejaVu Sans, Arial, sans-serif" font-size="34" font-weight="bold" text-anchor="middle">INTERFACE EXPRESSIVA EM TEMPO REAL</text>
+</svg>
