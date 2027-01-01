@@ -6,7 +6,10 @@ import math
 import os
 import re
 import select
-import termios
+try:
+    import termios
+except ImportError:
+    termios = None
 import threading
 import time
 
@@ -82,6 +85,8 @@ class ScreenSerial:
             t.join(timeout=1.0)
 
     def _open(self):
+        if termios is None:
+            return False
         if self._stop_event.is_set():
             return False
         if self.fd is not None:

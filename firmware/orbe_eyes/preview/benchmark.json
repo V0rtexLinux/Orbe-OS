@@ -1,0 +1,12 @@
+{
+  "frames": 600,
+  "host_render_avg_us": 33.5,
+  "host_render_max_us": 69.5,
+  "host_full_eyes_render_avg_us": 44.7,
+  "avg_transfer_pixels": 31897.3,
+  "max_transfer_pixels": 57680,
+  "qspi_hz": 40000000,
+  "estimated_full_transfer_ms": 21.72,
+  "estimated_avg_transfer_ms": 3.19,
+  "estimated_max_transfer_ms": 5.77
+}

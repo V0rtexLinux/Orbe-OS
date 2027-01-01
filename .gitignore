@@ -1,2 +1,32 @@
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Segredos locais — versionar só os exemplos
+secrets.h
+.env
+.env.*
+!.env.example
+ntfy_topic.txt
+ntfy_topic.h
+
+# Saída de compilação
+build/
+dist/
+*.bin
+*.elf
+*.map
+*.hex
+*.o
+*.a
+.pio/
+.pioenvs/

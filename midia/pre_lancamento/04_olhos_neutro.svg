@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+<rect width="1920" height="1080" fill="#05070B"/>
+<circle cx="960" cy="510" r="320" fill="#0B0F17" stroke="#2D3B52" stroke-width="14"/>
+<circle cx="960" cy="510" r="295" fill="#000000" stroke="#1E293B" stroke-width="4"/>
+<rect x="780" y="420" width="130" height="175" rx="65" fill="#38BDF8"/>
+<rect x="1010" y="420" width="130" height="175" rx="65" fill="#38BDF8"/>
+<text x="960" y="930" fill="#FFFFFF" font-family="DejaVu Sans, Arial, sans-serif" font-size="34" font-weight="bold" text-anchor="middle">SMOOTH EYES v2 — 60 FPS AMOLED</text>
+</svg>

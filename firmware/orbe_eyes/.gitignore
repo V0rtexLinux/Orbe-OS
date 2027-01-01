@@ -1,0 +1,11 @@
+secrets.h
+ntfy_topic.txt
+ntfy_topic.h
+.env
+.env.*
+!.env.example
+build/
+*.bin
+*.elf
+*.map
+__pycache__/

@@ -40,3 +40,22 @@ Status atual: **208/208 testes passando, zero warnings**.
 - **Relatório de Firmware, Software e Buildroot:** [`docs/relatorio_firmware_software.md`](docs/relatorio_firmware_software.md)
 - **Plano de Testes e Checklist de Segurança:** [`docs/plano_testes_seguranca.md`](docs/plano_testes_seguranca.md)
 - **Mecânica / Berço Interno PETG (`67,0 × 58,0 × 15,4 mm`):** [`mecanica/projeto_mecanico.md`](mecanica/projeto_mecanico.md) e [`mecanica/berco_interno_universal.scad`](mecanica/berco_interno_universal.scad)
+
+## Créditos
+
+Projeto desenvolvido com o apoio do **Grok Bot**.
+
+## Módulo de Comunicação e Ações Grok Bot (`app/modules/comunicacao.py`)
+
+Validado em QA (2026-12-24 — **218/218 testes OK**, zero warnings em `python3 -W error::ResourceWarning -m unittest discover -s tests -v`):
+- `telefonar_com_piper(numero, roteiro, usar_piper=True, confirmado=False)`: validação estrita E.164 (`+[1-9]...`), trava obrigatória `confirmado=True`, síntese WAV local via Piper com teto de **512 KB** (respeitando os 512 MB de RAM do Pi Zero 2 W) e envio via webhook autenticado (`allow_redirects=False`, timeout ≤ 30 s).
+- `entrar_chamada_video(url, instrucoes="", usar_camera=False, usar_audio=True, confirmado=False)`: exige `https://` em allowlist (`meet.google.com`, `zoom.us`, `teams.microsoft.com`, `teams.live.com`), trava `confirmado=True` e ponte leve na nuvem via Grok Bot (sem navegador/WebRTC local no Pi).
+- `acao_grok_bot(acao, detalhes="", confirmado=False)`: atalho para `rotina`, `agenda`, `email` (com trava `confirmado=True`), `pesquisa` e `lembrete`.
+
+## Variações Modulares do Orbe (`app/modules/perfis.py` + `mecanica/variacoes/`)
+
+Validado em QA (2026-12-24 — **221/221 testes OK** em `9,986 s`, zero warnings):
+- **Orbe Relógio (`orbe_relogio.scad` / perfil `relogio`):** somente Waveshare SKU 31261 (ESP32-S3 + AXP2101, sem Pi Zero 2 W), LiPo 1S `500–600 mAh` com PCM + NTC, carga limitada a **≤ 300 mA (`≤ 0,6C`)**, PTC `1,1 A`, parede traseira rígida `1,8 mm`, folga livre `≥ 0,5 mm` e teto térmico **`38 °C`** na face da pele.
+- **Orbe Dock de Mesa (`orbe_dock_mesa.scad` / perfil `dock`):** base passiva a `25°` para o Pingente completo, passagem USB-C `5 V / 3 A` (`14,5 × 8,5 mm`, cabo `20–22 AWG`), 6 fendas de ventilação atrás do Pi/IP5306 e modo `estudo` (tela sempre ligada, teto `65 °C`).
+- **Orbe Clip Magnético Blindado (`orbe_clip.scad` / perfil `clip`):** base 1:1 da `carcaca_parte1.stl` + 2 ímãs N52 `Ø 12 × 3 mm` + contraplaca destacável, **chapa de aço carbono `0,5 mm`** + espaçador rígido (`9,0 mm` até a LiPo, `> 12 mm` até IMU/speaker), LiPo fina `≤ 5,5 mm` com carga `≤ 1C` (ou célula `≥ 2C`).
+- **Checklist pré-energização (variações):** (1) conferir polaridade do conector `MX1.25 2P` no multímetro antes de plugar no AXP2101 (Relógio); (2) confirmar zero compressão na LiPo (`≥ 0,5 mm` livre); (3) validar temperatura `< 38 °C` após 30 min de carga no pulso `(AGUARDA: teste físico em bancada)`; (4) confirmar que os ímãs N52 com chapa `0,5 mm` não degradam áudio/IMU/GPS `(AGUARDA: teste físico em bancada)`.
