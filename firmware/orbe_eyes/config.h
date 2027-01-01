@@ -25,6 +25,7 @@ constexpr int PIN_LCD_CS = 12, PIN_LCD_SCLK = 38, PIN_LCD_RST = 39;
 constexpr int PIN_I2C_SDA = 15, PIN_I2C_SCL = 14;
 constexpr int PIN_TP_INT = 11, PIN_TP_RST = 40;
 constexpr int PIN_EMERGENCY = 18;          // Header de 8 pinos, pino 7; ativo em LOW
+constexpr int PIN_NTC = 16;                // Header de 8 pinos, pino 8; NTC da LiPo (ADC2_CH5)
 constexpr uint8_t TOUCH_ADDR = 0x5A;
 
 constexpr int W = 466, H = 466;
