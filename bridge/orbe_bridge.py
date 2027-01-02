@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import array
 import asyncio
 import base64
 import binascii
+import hashlib
 import hmac
 import io
 import json
@@ -29,6 +31,18 @@ LOG = logging.getLogger("orbe-bridge")
 RATE = 16000
 BYTES_PER_SEC = RATE * 2
 MAX_RECORD_BYTES = BYTES_PER_SEC * 16
+MODELS_DIR = ROOT / "models"
+PIPER_VOICES_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+PIPER_VOICES_API = "https://huggingface.co/api/models/rhasspy/piper-voices/tree/main"
+GROQ_STT_URL_DEFAULT = "https://api.groq.com/openai/v1"
+DEFAULT_PIPER_VOICE = "pt_BR-faber-medium"
+# SHA-256 oficiais do repositório rhasspy/piper-voices (LFS oid do .onnx).
+PINNED_PIPER_HASHES = {
+    "pt_BR-faber-medium": {
+        "onnx": "75e913eb463db0b6ac7ddf68d3e4c9ac19ace36dc3b710a81039b448352b8ffc",
+        "json": "6b6801319e5a70aa4d75c63343515f55d1cd671ecd1ac511586bc16216812261",
+    },
+}
 FACES = ("idle", "neutral", "listening", "thinking", "speaking", "happy", "curious",
          "yawn", "sleep", "error", "sad", "angry", "surprised", "sleepy", "looking",
          "dizzy", "waiting", "squeeze", "unimpressed", "shifty", "judgy", "confused", "love", "tickle")
@@ -77,6 +91,10 @@ class Config:
     xai_key: str = ""
     xai_base: str = "https://api.x.ai/v1"
     voice: str = "eve"
+    groq_key: str = ""
+    groq_base: str = GROQ_STT_URL_DEFAULT
+    groq_stt_model: str = "whisper-large-v3-turbo"
+    piper_voice: str = DEFAULT_PIPER_VOICE
     port: int = 8787
     servos: bool = False
     reply_timeout: float = 180.0
@@ -86,7 +104,7 @@ class Config:
     def load(cls, path: Path = ROOT / ".env") -> "Config":
         v = read_env(path)
         v.update({k: val for k, val in os.environ.items()
-                  if k.startswith("ORBE_") or k == "XAI_API_KEY"})
+                  if k.startswith("ORBE_") or k in ("XAI_API_KEY", "GROQ_API_KEY")})
         device = v.get("ORBE_DEVICE_ID", "orbe").strip()
         devices = {device: v.get("ORBE_DEVICE_TOKEN", "").strip()}
         extra = v.get("ORBE_EXTRA_DEVICES", "").strip()
@@ -104,10 +122,16 @@ class Config:
                 webhook_url=v.get("ORBE_WEBHOOK_URL", "").strip(),
                 webhook_secret=v.get("ORBE_WEBHOOK_SECRET", "").strip(),
                 mcp_secret=v.get("ORBE_MCP_SECRET", "").strip(),
-                speech=v.get("ORBE_SPEECH", "xai").strip().lower(),
+                speech=v.get("ORBE_SPEECH", "groq_piper").strip().lower(),
                 xai_key=v.get("XAI_API_KEY", "").strip(),
                 xai_base=v.get("ORBE_XAI_BASE_URL", "https://api.x.ai/v1").strip().rstrip("/"),
                 voice=v.get("ORBE_TTS_VOICE", "eve").strip() or "eve",
+                groq_key=v.get("GROQ_API_KEY", "").strip(),
+                groq_base=v.get("ORBE_GROQ_BASE_URL", GROQ_STT_URL_DEFAULT).strip().rstrip("/"),
+                groq_stt_model=v.get("ORBE_GROQ_STT_MODEL", "whisper-large-v3-turbo").strip()
+                or "whisper-large-v3-turbo",
+                piper_voice=(v.get("ORBE_PIPER_VOICE", DEFAULT_PIPER_VOICE).strip()
+                             or DEFAULT_PIPER_VOICE),
                 port=int(v.get("ORBE_PORT", "8787")),
                 servos=v.get("ORBE_ENABLE_SERVOS", "0").strip() == "1",
                 reply_timeout=float(v.get("ORBE_REPLY_TIMEOUT", "180")),
@@ -133,11 +157,22 @@ class Config:
         tokens = list(self.devices.values()) + [self.mcp_secret, self.webhook_secret]
         if len(set(tokens)) != len(tokens):
             raise BridgeError("Use segredos diferentes para dispositivos, webhook e MCP")
-        if self.speech not in ("xai", "mock"):
-            raise BridgeError("ORBE_SPEECH deve ser xai ou mock")
+        if self.speech not in ("xai", "mock", "groq_piper"):
+            raise BridgeError("ORBE_SPEECH deve ser groq_piper, xai ou mock")
         if self.speech == "xai" and not self.xai_key:
             raise BridgeError("XAI_API_KEY ausente em bridge/.env")
-        for name, url in (("ORBE_WEBHOOK_URL", self.webhook_url), ("ORBE_XAI_BASE_URL", self.xai_base)):
+        if self.speech == "groq_piper" and not self.groq_key:
+            raise BridgeError("GROQ_API_KEY ausente em bridge/.env")
+        if self.speech == "groq_piper":
+            self.piper_voice = normalize_piper_voice(self.piper_voice)
+            if not self.groq_stt_model or any(ord(ch) <= 32 for ch in self.groq_stt_model):
+                raise BridgeError("ORBE_GROQ_STT_MODEL inválido")
+        urls = [("ORBE_WEBHOOK_URL", self.webhook_url)]
+        if self.speech == "xai":
+            urls.append(("ORBE_XAI_BASE_URL", self.xai_base))
+        if self.speech == "groq_piper":
+            urls.append(("ORBE_GROQ_BASE_URL", self.groq_base))
+        for name, url in urls:
             u = urlsplit(url)
             local = allow_local_http and u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost")
             if not u.hostname or u.username or u.password or (u.scheme != "https" and not local):
@@ -153,6 +188,92 @@ def wav_bytes(pcm: bytes) -> bytes:
         w.setsampwidth(2)
         w.setframerate(RATE)
         w.writeframes(pcm)
+    return out.getvalue()
+
+
+def normalize_piper_voice(name: str) -> str:
+    value = (name or "").strip() or DEFAULT_PIPER_VOICE
+    if value in ("faber-medium", "faber", "pt_BR-faber-medium"):
+        return DEFAULT_PIPER_VOICE
+    if not re.fullmatch(r"[a-z]{2}_[A-Z]{2}-[A-Za-z0-9_]+-[a-z0-9_]+", value):
+        raise BridgeError("ORBE_PIPER_VOICE inválida")
+    return value
+
+
+def piper_voice_relpath(voice_id: str) -> str:
+    locale, speaker, quality = voice_id.split("-", 2)
+    family = locale.split("_", 1)[0]
+    return f"{family}/{locale}/{speaker}/{quality}/{voice_id}"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def resample_pcm16(pcm: bytes, src_rate: int, dst_rate: int = RATE) -> bytes:
+    if src_rate <= 0 or dst_rate <= 0:
+        raise BridgeError("Taxa de amostragem inválida")
+    if len(pcm) % 2:
+        raise BridgeError("Áudio PCM inválido da síntese de voz")
+    if src_rate == dst_rate or not pcm:
+        return pcm
+    src = array.array("h")
+    src.frombytes(pcm)
+    n_src = len(src)
+    n_dst = max(1, int(round(n_src * dst_rate / src_rate)))
+    dst = array.array("h")
+    if n_src == 1 or n_dst == 1:
+        dst.extend([src[0]] * n_dst)
+        return dst.tobytes()
+    last = n_src - 1
+    span = n_dst - 1
+    for i in range(n_dst):
+        pos = i * last / span
+        left = int(pos)
+        frac = pos - left
+        a = src[left]
+        b = src[left + 1] if left < last else a
+        dst.append(int(a + (b - a) * frac))
+    return dst.tobytes()
+
+
+def pcm_from_wav(data: bytes) -> tuple[bytes, int]:
+    try:
+        with wave.open(io.BytesIO(data), "rb") as w:
+            channels, width, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
+            pcm = w.readframes(w.getnframes())
+    except (wave.Error, EOFError) as e:
+        raise BridgeError("WAV inválido da síntese de voz") from e
+    if channels != 1 or width != 2 or rate <= 0:
+        raise BridgeError("Formato WAV inesperado da síntese de voz")
+    if not pcm or len(pcm) % 2:
+        raise BridgeError("Áudio PCM inválido da síntese de voz")
+    return resample_pcm16(pcm, rate, RATE), rate
+
+
+def import_piper_voice():
+    try:
+        from piper_tts import PiperVoice
+        return PiperVoice
+    except ImportError:
+        try:
+            from piper import PiperVoice
+            return PiperVoice
+        except ImportError as e:
+            raise BridgeError(
+                "Pacote piper-tts ausente. No Windows: "
+                r".\.venv\Scripts\python.exe -m pip install piper-tts==1.9.3"
+            ) from e
+
+
+def synthesize_piper_wav(voice, text: str) -> bytes:
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav_file:
+        voice.synthesize_wav(text, wav_file)
     return out.getvalue()
 
 
@@ -211,6 +332,23 @@ def body_description(event: dict) -> str:
 class Speech:
     def __init__(self, cfg: Config, session: ClientSession):
         self.cfg, self.session = cfg, session
+        self._piper = None
+        self._piper_lock = asyncio.Lock()
+
+    async def prepare(self) -> None:
+        if self.cfg.speech != "groq_piper":
+            return
+        try:
+            import_piper_voice()
+        except BridgeError as e:
+            LOG.error("Piper indisponível: %s", e)
+            raise
+        try:
+            await self.ensure_piper()
+            LOG.info("Piper pronto com a voz %s", self.cfg.piper_voice)
+        except Exception as e:
+            LOG.warning("Piper ainda não está pronto (%s). A voz será preparada na primeira fala.",
+                        e if isinstance(e, BridgeError) else type(e).__name__)
 
     async def post(self, endpoint: str, **kwargs):
         try:
@@ -228,9 +366,158 @@ class Speech:
         except (ClientError, asyncio.TimeoutError) as e:
             raise BridgeError(f"Serviço de fala {endpoint} indisponível") from e
 
+    async def groq_transcribe(self, pcm: bytes) -> str:
+        form = FormData()
+        form.add_field("model", self.cfg.groq_stt_model)
+        form.add_field("language", "pt")
+        form.add_field("response_format", "json")
+        form.add_field("temperature", "0")
+        form.add_field("prompt", "Orbe")
+        form.add_field("file", wav_bytes(pcm), filename="orbe.wav", content_type="audio/wav")
+        try:
+            async with self.session.post(
+                f"{self.cfg.groq_base}/audio/transcriptions",
+                data=form,
+                headers={"Authorization": f"Bearer {self.cfg.groq_key}"},
+                allow_redirects=False,
+                timeout=ClientTimeout(total=60),
+            ) as r:
+                retry_after = (r.headers.get("retry-after") or r.headers.get("Retry-After") or "").strip()
+                if r.status == 429:
+                    wait = retry_after or "alguns"
+                    LOG.warning(
+                        "Groq STT: HTTP 429, retry-after=%s. Plano gratuito: cerca de 10 req/min e 100/dia.",
+                        retry_after or "ausente",
+                    )
+                    raise BridgeError(f"Limite da Groq atingido; tente novamente em {wait} s")
+                if r.status < 200 or r.status >= 300:
+                    raise BridgeError(f"Serviço de fala groq: HTTP {r.status}")
+                data = await r.read()
+        except BridgeError:
+            raise
+        except (ClientError, asyncio.TimeoutError) as e:
+            raise BridgeError("Serviço de fala groq indisponível") from e
+        try:
+            text = json.loads(data)["text"]
+            if not isinstance(text, str):
+                raise ValueError()
+            return text.strip()
+        except (ValueError, KeyError, TypeError) as e:
+            raise BridgeError("Resposta inválida da transcrição") from e
+
+    async def piper_hashes(self, voice_id: str) -> dict[str, str]:
+        pinned = PINNED_PIPER_HASHES.get(voice_id)
+        if pinned:
+            return pinned
+        locale, speaker, quality = voice_id.split("-", 2)
+        family = locale.split("_", 1)[0]
+        url = f"{PIPER_VOICES_API}/{family}/{locale}/{speaker}/{quality}"
+        try:
+            async with self.session.get(url, timeout=ClientTimeout(total=30)) as r:
+                if r.status != 200:
+                    raise BridgeError(f"Não foi possível consultar a voz Piper {voice_id}")
+                items = await r.json()
+        except BridgeError:
+            raise
+        except (ClientError, asyncio.TimeoutError, ValueError) as e:
+            raise BridgeError(f"Não foi possível consultar a voz Piper {voice_id}") from e
+        hashes: dict[str, str] = {}
+        if not isinstance(items, list):
+            raise BridgeError(f"Catálogo Piper inválido para {voice_id}")
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path", ""))
+            if path.endswith(".onnx") and isinstance(item.get("lfs"), dict):
+                oid = item["lfs"].get("oid")
+                if isinstance(oid, str) and len(oid) == 64:
+                    hashes["onnx"] = oid
+            elif path.endswith(".onnx.json"):
+                oid = item.get("oid")
+                # O JSON pequeno não usa LFS; o SHA-256 será conferido após o download se conhecido.
+                if isinstance(item.get("lfs"), dict) and isinstance(item["lfs"].get("oid"), str):
+                    hashes["json"] = item["lfs"]["oid"]
+        if "onnx" not in hashes:
+            raise BridgeError(f"Voz Piper {voice_id} não encontrada no repositório oficial")
+        return hashes
+
+    async def download_voice_file(self, url: str, dest: Path, expected: str | None) -> None:
+        if dest.exists() and (not expected or sha256_file(dest) == expected):
+            return
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".part")
+        digest = hashlib.sha256()
+        try:
+            async with self.session.get(url, timeout=ClientTimeout(total=300)) as r:
+                if r.status != 200:
+                    raise BridgeError(f"Download da voz Piper falhou: HTTP {r.status}")
+                with tmp.open("wb") as f:
+                    async for chunk in r.content.iter_chunked(1 << 16):
+                        digest.update(chunk)
+                        f.write(chunk)
+        except BridgeError:
+            tmp.unlink(missing_ok=True)
+            raise
+        except (ClientError, asyncio.TimeoutError, OSError) as e:
+            tmp.unlink(missing_ok=True)
+            raise BridgeError("Download da voz Piper indisponível") from e
+        if expected and digest.hexdigest() != expected:
+            tmp.unlink(missing_ok=True)
+            raise BridgeError("Checksum inválido do modelo Piper")
+        tmp.replace(dest)
+
+    async def ensure_voice_files(self) -> tuple[Path, Path]:
+        voice_id = normalize_piper_voice(self.cfg.piper_voice)
+        rel = piper_voice_relpath(voice_id)
+        onnx = MODELS_DIR / f"{voice_id}.onnx"
+        config = MODELS_DIR / f"{voice_id}.onnx.json"
+        hashes = await self.piper_hashes(voice_id)
+        LOG.info("Preparando voz Piper %s em %s", voice_id, MODELS_DIR)
+        await self.download_voice_file(f"{PIPER_VOICES_BASE}/{rel}.onnx", onnx, hashes.get("onnx"))
+        await self.download_voice_file(f"{PIPER_VOICES_BASE}/{rel}.onnx.json", config, hashes.get("json"))
+        return onnx, config
+
+    async def ensure_piper(self):
+        if self._piper is not None:
+            return self._piper
+        async with self._piper_lock:
+            if self._piper is not None:
+                return self._piper
+            PiperVoice = import_piper_voice()
+            onnx, config = await self.ensure_voice_files()
+            try:
+                self._piper = await asyncio.to_thread(PiperVoice.load, str(onnx), str(config))
+            except Exception as e:
+                raise BridgeError("Falha ao carregar o modelo Piper") from e
+            return self._piper
+
+    async def tts_piper(self, text: str) -> bytes:
+        voice = await self.ensure_piper()
+        chunks = split_text(text)
+        result = bytearray()
+        for chunk in chunks:
+            try:
+                wav = await asyncio.to_thread(synthesize_piper_wav, voice, chunk)
+            except BridgeError:
+                raise
+            except Exception as e:
+                raise BridgeError("Falha na síntese Piper") from e
+            pcm, _ = pcm_from_wav(wav)
+            result += pcm
+            if len(result) > BYTES_PER_SEC * 120:
+                raise BridgeError("Resposta de voz muito longa")
+        if not result:
+            raise BridgeError("Áudio PCM inválido da síntese de voz")
+        return bytes(result)
+
     async def stt(self, pcm: bytes) -> str:
         if self.cfg.speech == "mock":
             return "Olá, Orbe. Este é um teste."
+        if self.cfg.speech == "groq_piper":
+            if not self.cfg.groq_key:
+                LOG.error("GROQ_API_KEY ausente; a transcrição Groq não pode continuar")
+                raise BridgeError("GROQ_API_KEY ausente em bridge/.env")
+            return await self.groq_transcribe(pcm)
         form = FormData()
         form.add_field("model", "grok-voice-transcribe-2.0")
         form.add_field("language", "pt-BR")
@@ -254,6 +541,12 @@ class Speech:
             for i in range(n):
                 out += int(6000 * math.sin(2 * math.pi * 440 * i / RATE)).to_bytes(2, "little", signed=True)
             return bytes(out)
+        if self.cfg.speech == "groq_piper":
+            try:
+                return await self.tts_piper(text)
+            except BridgeError as e:
+                LOG.error("Piper TTS indisponível: %s", e)
+                raise
         chunks = split_text(text)
         result = bytearray()
         for chunk in chunks:
@@ -464,6 +757,7 @@ class Bridge:
     async def startup(self, app: web.Application) -> None:
         self.session = ClientSession(timeout=ClientTimeout(total=60))
         self.speech = Speech(self.cfg, self.session)
+        await self.speech.prepare()
         self.watchdog_task = asyncio.create_task(self.watchdog())
 
     async def cleanup(self, app: web.Application) -> None:
@@ -566,7 +860,18 @@ class Bridge:
             if generation == d.generation and not d.closed and not d.emergency:
                 try:
                     await d.set_face("error")
-                    await d.send({"type": "status", "text": "Erro na conversa. Tente novamente"})
+                    status = "Erro na conversa. Tente novamente"
+                    spoken = ""
+                    if isinstance(e, BridgeError) and "Limite da Groq" in str(e):
+                        status = "Limite Groq. Tente novamente"
+                        spoken = ("O limite gratuito da Groq foi atingido. "
+                                  "Tente de novo daqui a pouco.")
+                    elif isinstance(e, BridgeError) and "GROQ_API_KEY" in str(e):
+                        status = "Falta a chave Groq"
+                        spoken = "Falta a chave da Groq na ponte do Orbe."
+                    await d.send({"type": "status", "text": status})
+                    if spoken and not d.queue.full():
+                        d.queue.put_nowait(Clip(spoken, "error"))
                 except BridgeError:
                     pass
 
@@ -968,7 +1273,7 @@ def init_env(path: Path) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
         f.write(template)
-    print(f"Criado {path}. Preencha a URL e o segredo do webhook e a chave xAI.")
+    print(f"Criado {path}. Preencha a URL e o segredo do webhook e a chave Groq.")
 
 
 def main() -> int:

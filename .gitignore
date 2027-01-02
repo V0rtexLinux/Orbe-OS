@@ -19,6 +19,10 @@ secrets.h
 ntfy_topic.txt
 ntfy_topic.h
 
+# Modelos e ferramentas baixados pela bridge (Piper)
+bridge/models/
+bridge/tools/
+
 # Saída de compilação
 build/
 dist/
