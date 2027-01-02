@@ -281,6 +281,9 @@ class UnitTests(unittest.TestCase):
             self.assertGreaterEqual(len(v["ORBE_DEVICE_TOKEN"]), 32)
             self.assertNotEqual(v["ORBE_DEVICE_TOKEN"], v["ORBE_MCP_SECRET"])
             self.assertEqual(v["XAI_API_KEY"], "")
+            self.assertEqual(v["ORBE_SPEECH"], "groq_piper")
+            self.assertEqual(v["GROQ_API_KEY"], "")
+            self.assertEqual(v["ORBE_PIPER_VOICE"], "faber-medium")
             with self.assertRaises(ob.BridgeError):
                 ob.init_env(p)
 

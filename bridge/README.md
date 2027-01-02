@@ -7,20 +7,21 @@ Orbe (qualquer Wi-Fi 2,4 GHz)
    | WSS de saída
    v
 Cloudflare Tunnel <--- orbe-bridge no PC Windows (127.0.0.1:8787)
-                              | STT xAI
+                              | STT Groq (padrão) ou xAI
                               +--> webhook HTTPS --> rotina do bot Orbe
                               |
                               +<-- HTTPS /mcp <---- ferramentas do bot Orbe
-                              | TTS xAI
+                              | TTS Piper local (padrão) ou xAI
                               +--> áudio PCM --> Orbe
 ```
 
 O PC Windows precisa ficar ligado durante o uso. Nenhum lado precisa abrir portas no roteador.
-A chave da xAI fica somente em `bridge/.env`, no PC. A placa recebe apenas seu token de pareamento.
+As chaves da Groq e da xAI ficam somente em `bridge/.env`, no PC. A placa recebe apenas seu token de pareamento.
 
 ## 1. Instalar no Windows
 
-Instale o Python 3.12 pelo [python.org](https://www.python.org/downloads/windows/) ou `winget install Python.Python.3.12`.
+Instale o Python 3.12 ou 3.14 pelo [python.org](https://www.python.org/downloads/windows/) ou `winget install Python.Python.3.12`.
+O modo padrão usa o pacote `piper-tts` 1.9.3, que publica wheel Windows x64 (`win_amd64`) compatível com Python 3.14.
 No PowerShell, dentro da pasta `Orbe-OS`:
 
 ```powershell
@@ -43,12 +44,51 @@ Não substitui um arquivo existente. `bridge/.env` é ignorado pelo Git.
 | `ORBE_WEBHOOK_URL` | URL **POST to** da rotina do bot Orbe. |
 | `ORBE_WEBHOOK_SECRET` | Somente a **key** da rotina, sem `Bearer`. |
 | `ORBE_MCP_SECRET` | Segredo gerado para o servidor MCP. |
-| `ORBE_SPEECH` | `xai`; `mock` apenas para teste local, com transcrição fixa e tons. |
-| `XAI_API_KEY` | Chave criada em [console.x.ai](https://console.x.ai). |
+| `ORBE_SPEECH` | `groq_piper` (padrão), `xai` ou `mock` (este último só para teste local, com transcrição fixa e tons). |
+| `GROQ_API_KEY` | Chave gratuita criada em [console.groq.com/keys](https://console.groq.com/keys). Obrigatória no modo `groq_piper`. |
+| `ORBE_GROQ_STT_MODEL` | `whisper-large-v3-turbo` por padrão. |
+| `ORBE_GROQ_BASE_URL` | `https://api.groq.com/openai/v1`. |
+| `ORBE_PIPER_VOICE` | `faber-medium` (voz pt-BR) por padrão. Também aceita o identificador completo `pt_BR-faber-medium`. |
+| `XAI_API_KEY` | Necessária só se `ORBE_SPEECH=xai`. Chave criada em [console.x.ai](https://console.x.ai). |
 | `ORBE_XAI_BASE_URL` | `https://api.x.ai/v1`. A documentação atual também mostra `https://api.grok.com/v1`. |
-| `ORBE_TTS_VOICE` | `eve` por padrão. |
+| `ORBE_TTS_VOICE` | `eve` por padrão, só no modo `xai`. |
 | `ORBE_ENABLE_SERVOS` | `0` por padrão. Use `1` somente com firmware de servos habilitados. |
 | `ORBE_REPLY_TIMEOUT` | `180` segundos sem resposta antes de mostrar erro. |
+
+### Fala gratuita: Groq + Piper
+
+1. Crie uma conta em [console.groq.com](https://console.groq.com).
+2. Abra [API Keys](https://console.groq.com/keys) e clique em **Create API Key**.
+3. Cole a chave em `GROQ_API_KEY` no `bridge/.env`. Não envie essa chave ao Git.
+4. Deixe `ORBE_SPEECH=groq_piper`.
+
+A transcrição usa o endpoint compatível com OpenAI
+`POST https://api.groq.com/openai/v1/audio/transcriptions`, modelo `whisper-large-v3-turbo`,
+idioma `pt`, com upload de WAV mono de 16 kHz.
+Referência: [Groq Speech to Text](https://console.groq.com/docs/speech-to-text).
+
+A síntese **não** usa a TTS da Groq, porque essa API só oferece inglês e árabe.
+O áudio sai do Piper no próprio PC, voz padrão pt-BR `faber-medium`.
+Na primeira execução a bridge baixa o modelo `.onnx` e o `.json` do repositório oficial
+[rhasspy/piper-voices](https://huggingface.co/rhasspy/piper-voices) para `bridge/models/`
+e confere o SHA-256. Essa pasta e `bridge/tools/` ficam fora do Git.
+
+O Piper 1.9.3 instala pelo `pip` no Windows x64 com Python 3.12 e 3.14.
+Não é necessário baixar o binário `piper.exe`. A bridge reamostra o WAV do Piper
+(em geral 22 050 Hz) para PCM16 mono de 16 kHz antes de enviar à placa.
+O protocolo com o dispositivo permanece o mesmo.
+
+Limites do plano gratuito da Groq para `whisper-large-v3-turbo`: cerca de **10 pedidos por minuto**
+e **100 pedidos por dia**. Se a API responder HTTP 429, a bridge registra o cabeçalho
+`retry-after`, mostra o rosto de erro e fala um aviso curto.
+
+Se `GROQ_API_KEY` ou o pacote `piper-tts` estiver ausente, a bridge registra o erro e não inicia
+nesse modo. Use `ORBE_SPEECH=xai` ou `ORBE_SPEECH=mock` se precisar de outro caminho.
+
+O modo totalmente offline (`faster-whisper`) não foi incluído: a instalação no Windows
+não é trivial e foge do objetivo desta ponte.
+
+### Fala xAI (opcional)
 
 Transcrição: `POST /v1/stt`, WAV mono de 16 kHz, idioma `pt-BR`.
 Síntese: `POST /v1/tts`, idioma `pt-BR`, PCM16 mono de 16 kHz.
@@ -198,6 +238,7 @@ Na pasta `bridge`, sem internet, placa ou chaves reais:
 No Linux: `python -m unittest discover -s tests -t . -v`.
 Os testes sobem uma bridge local, um dispositivo falso, APIs de fala falsas e um falso Grok Bot,
 percorrendo áudio → transcrição → webhook → MCP → síntese → áudio no dispositivo.
+Há testes específicos do modo `groq_piper` com HTTP da Groq simulado e Piper simulado.
 
 Se a placa ficar offline, envie pela serial `{"cmd":"device_status"}` e confira os logs da bridge.
 A placa reconecta automaticamente com espera de 1 a 30 segundos.
